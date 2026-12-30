@@ -1,0 +1,110 @@
+//! The choices made in the Settings window, stored in %APPDATA%\CapDial\settings.json.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// These use the SpaceMouse themselves.
+const PROGRAMS_3D: [&str; 10] = ["Fusion360.exe", "SLDWORKS.exe", "Inventor.exe", "acad.exe", "Revit.exe", "Rhino.exe", "SketchUp.exe", "blender.exe", "3dsmax.exe", "maya.exe"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// A press goes through these in order.
+    pub outputs: Vec<Output>,
+    pub speed: Speed,
+    pub firmness: Firmness,
+    pub dial_size: DialSize,
+    /// Program file names, such as "Fusion360.exe", in which CapDial does nothing.
+    pub ignored_programs: Vec<String>,
+    /// Device name of the output to go to when Windows starts; None leaves it alone.
+    pub login_output: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Output { /** Windows' name for it, or a part of that name. */ pub device: String, /** What the pop-up says. */ pub label: String }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speed { Slow, #[default] Normal, Fast }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Firmness { Light, #[default] Normal, Firm }
+
+/// How big the pop-up is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialSize { Small, #[default] Medium, Large }
+
+impl DialSize {
+    /// Across, in pixels at 100% scaling.
+    pub fn pixels(self) -> f32 { match self { Self::Small => 120.0, Self::Medium => 144.0, Self::Large => 172.0 } }
+}
+
+impl Speed {
+    pub fn factor(self) -> f32 { match self { Self::Slow => 0.5, Self::Normal => 1.0, Self::Fast => 1.8 } }
+}
+
+impl Firmness {
+    /// How far down counts as a press. A resting hand reaches 207 and the cap's maximum is 350.
+    pub fn push(self) -> i16 { match self { Self::Light => 250, Self::Normal => 300, Self::Firm => 340 } }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            outputs: Vec::new(),
+            speed: Speed::default(),
+            firmness: Firmness::default(),
+            dial_size: DialSize::default(),
+            ignored_programs: PROGRAMS_3D.map(String::from).to_vec(),
+            login_output: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn exist(dir: &Path) -> bool { dir.join("settings.json").exists() }
+
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, dir.join("settings.json"))
+    }
+
+    pub fn ignores(&self, program: &str) -> bool { self.ignored_programs.iter().any(|p| p.eq_ignore_ascii_case(program)) }
+}
+
+pub fn dir() -> PathBuf { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("CapDial") }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survives_saving_and_missing_or_broken_files() {
+        let dir = std::env::temp_dir().join(format!("capdial-test-{}", std::process::id()));
+        assert_eq!(Settings::load(&dir), Settings::default());
+        assert!(!Settings::exist(&dir));
+        let changed = Settings { speed: Speed::Fast, firmness: Firmness::Light, dial_size: DialSize::Small, login_output: Some("X".into()), outputs: vec![], ..Default::default() };
+        changed.save(&dir).unwrap();
+        assert!(Settings::exist(&dir));
+        assert_eq!(Settings::load(&dir), changed);
+        std::fs::write(dir.join("settings.json"), r#"{"speed":"slow"}"#).unwrap();
+        assert_eq!(Settings::load(&dir), Settings { speed: Speed::Slow, ..Default::default() });
+        std::fs::write(dir.join("settings.json"), "{oops").unwrap();
+        assert_eq!(Settings::load(&dir), Settings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignores_programs_whatever_the_case() {
+        assert!(Settings::default().ignores("FUSION360.EXE"));
+        assert!(!Settings::default().ignores("chrome.exe"));
+    }
+}
