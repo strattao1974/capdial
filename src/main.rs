@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, w};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
+const WM_DAMAGED_SETTINGS: u32 = WM_APP + 3;
 const TRAY_CLASS: PCWSTR = w!("CapDialTray");
 const ID_PAUSE: usize = 1;
 const ID_SETTINGS: usize = 2;
@@ -176,6 +177,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 app.open_settings();
                 return LRESULT(0);
             }
+            WM_DAMAGED_SETTINGS => {
+                let text = format!("CapDial couldn't read its settings, so it is using the standard ones.\n\nChoose your outputs again in the window that opens next. The damaged file is kept as {}.", settings::dir().join(settings::DAMAGED).display());
+                unsafe { MessageBoxW(None, PCWSTR(capdial::wide(&text).as_ptr()), w!("CapDial"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND); }
+                app.open_settings();
+                return LRESULT(0);
+            }
             WM_TRAY => {
                 if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) { app.show_menu(hwnd); }
                 return LRESULT(0);
@@ -207,6 +214,7 @@ fn main() -> windows::core::Result<()> {
         // Hidden but not message-only: only ordinary windows are told when Explorer restarts.
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, TRAY_CLASS, w!("CapDial"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
         let size = GetSystemMetrics(SM_CXSMICON).max(16);
+        let damaged = Settings::keep_damaged(&settings::dir());
         let settings = Settings::load(&settings::dir());
         let mut dial = Dial::default();
         dial.set_feel(settings.speed, settings.firmness);
@@ -227,6 +235,7 @@ fn main() -> windows::core::Result<()> {
         app.notify(hwnd, NIM_ADD);
         startup::repair();
         spacemouse::listen(hwnd)?;
+        if damaged { let _ = PostMessageW(Some(hwnd), WM_DAMAGED_SETTINGS, WPARAM(0), LPARAM(0)); }
         if std::env::args().any(|a| a == startup::LOGIN) {
             SetTimer(Some(hwnd), LOGIN_TIMER, 3000, None);
             app.try_login_output(hwnd);

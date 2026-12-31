@@ -33,6 +33,8 @@ To remove it, untick **Start with Windows** in Settings, quit CapDial, and delet
 - **Output at login:** start the PC on the same output every time. Needs **Start with Windows**.
 - **Programs to ignore:** open the program first, then choose it from the list and click **Add**.
 
+The settings are kept in `%APPDATA%\CapDial\settings.json`. If that file gets damaged, CapDial tells you, keeps a copy as `settings.damaged.json` and opens Settings so you can choose again.
+
 ## What it works with
 
 - Windows 11, 64-bit.

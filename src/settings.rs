@@ -1,6 +1,7 @@
 //! The choices made in the Settings window, stored in %APPDATA%\CapDial\settings.json.
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// These use the SpaceMouse themselves.
@@ -66,6 +67,9 @@ impl Default for Settings {
     }
 }
 
+/// Where a settings file that can't be understood is kept.
+pub const DAMAGED: &str = "settings.damaged.json";
+
 impl Settings {
     pub fn exist(dir: &Path) -> bool { dir.join("settings.json").exists() }
 
@@ -73,10 +77,22 @@ impl Settings {
         std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
+    /// Whether the settings file is there but can't be understood. Keeps a copy of it, as the next save replaces it.
+    pub fn keep_damaged(dir: &Path) -> bool {
+        let Ok(found) = std::fs::read(dir.join("settings.json")) else { return false };
+        if serde_json::from_slice::<Self>(&found).is_ok() { return false; }
+        let _ = std::fs::write(dir.join(DAMAGED), found);
+        true
+    }
+
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join("settings.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        // Without this a power cut just after saving can leave an empty file.
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(tmp, dir.join("settings.json"))
     }
 
@@ -102,6 +118,25 @@ mod tests {
         assert_eq!(Settings::load(&dir), Settings { speed: Speed::Slow, ..Default::default() });
         std::fs::write(dir.join("settings.json"), "{oops").unwrap();
         assert_eq!(Settings::load(&dir), Settings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_noticed_and_kept() {
+        let dir = std::env::temp_dir().join(format!("capdial-damaged-{}", std::process::id()));
+        let kept = dir.join(DAMAGED);
+        assert!(!Settings::keep_damaged(&dir), "there is no file yet");
+        Settings::default().save(&dir).unwrap();
+        assert!(!Settings::keep_damaged(&dir));
+        assert!(!kept.exists());
+        for broken in [&b"{oops"[..], b"", &[0; 300]] {
+            std::fs::write(dir.join("settings.json"), broken).unwrap();
+            assert!(Settings::keep_damaged(&dir));
+            assert_eq!(std::fs::read(&kept).unwrap(), broken);
+        }
+        Settings::default().save(&dir).unwrap();
+        assert!(!Settings::keep_damaged(&dir), "saving repairs it");
+        assert!(kept.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
