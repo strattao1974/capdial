@@ -107,6 +107,24 @@ pub fn next_output(outputs: &[Output], connected: &[(String, String)], current: 
     })
 }
 
+/// Label and device ID of the output with this device name.
+pub fn output_named(outputs: &[Output], connected: &[(String, String)], device: &str) -> std::result::Result<(String, String), String> {
+    let chosen = outputs.iter().find(|o| is_device(device, &o.device) || is_device(&o.device, device));
+    let label = chosen.map_or_else(|| short_name(device), |o| o.label.clone());
+    match find(connected, device) {
+        Some(id) => Ok((label, id.into())),
+        None => Err(format!("{label} not found")),
+    }
+}
+
+/// "MSI G27C4X (NVIDIA High Definition Audio)" is best known by its first part, "Speakers (EMEET M0)" by its second.
+pub fn short_name(device: &str) -> String {
+    let Some((kind, rest)) = device.split_once(" (") else { return device.into() };
+    let generic = ["speakers", "speaker", "headphones", "headphone", "headset", "headset earphone"].contains(&kind.to_lowercase().as_str());
+    if generic { rest.strip_suffix(')').unwrap_or(rest).into() } else { kind.into() }
+}
+
+#[derive(Clone)]
 pub struct Volume { endpoint: IAudioEndpointVolume, level: f32, sent: i32, muted: bool }
 
 impl Volume {
@@ -195,6 +213,32 @@ mod tests {
         assert_eq!(next(&devices(&[SPEAKERS, SCREEN]), "id-MSI "), ok("Speakers", "id-Spea"));
         assert_eq!(next_output(&[], &devices(&[SPEAKERS]), "id-Spea"), Err("No other output chosen".into()));
         assert_eq!(next_output(&chosen()[1..], &devices(&[SPEAKERS]), "id-Spea"), Err("No other output chosen".into()));
+    }
+
+    #[test]
+    fn going_backwards_is_going_through_the_reversed_list() {
+        let mut outputs = chosen();
+        outputs.push(Output { device: SCREEN.into(), label: "Screen".into() });
+        outputs.reverse();
+        let all = devices(&[SCREEN, HEADSET, SPEAKERS]);
+        assert_eq!(next_output(&outputs, &all, "id-Head"), ok("Screen", "id-MSI "));
+        assert_eq!(next_output(&outputs, &all, "id-MSI "), ok("Speakers", "id-Spea"));
+    }
+
+    #[test]
+    fn finds_one_output_by_name() {
+        let all = devices(&[SCREEN, HEADSET]);
+        assert_eq!(output_named(&chosen(), &all, HEADSET), ok("Headset", "id-Head"));
+        assert_eq!(output_named(&chosen(), &all, "CORSAIR VOID WIRELESS"), ok("Headset", "id-Head"));
+        assert_eq!(output_named(&chosen(), &all, SCREEN), ok("MSI G27C4X", "id-MSI "));
+        assert_eq!(output_named(&chosen(), &all, SPEAKERS), Err("Speakers not found".into()));
+    }
+
+    #[test]
+    fn short_names_say_what_the_device_is() {
+        assert_eq!(short_name("Speakers (EMEET OfficeCore M0 Plus)"), "EMEET OfficeCore M0 Plus");
+        assert_eq!(short_name(SPEAKERS), "Realtek(R) Audio");
+        assert_eq!(short_name(SCREEN), "MSI G27C4X");
     }
 
     #[test]

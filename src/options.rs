@@ -1,13 +1,14 @@
 //! The Settings window.
 
 use crate::icon::{self, Icon};
-use crate::settings::{DialSize, Firmness, Output, Settings, Speed};
+use crate::settings::{Controls, DialSize, Firmness, Operation, Output, Pair, Settings, Speed};
+use crate::audio::short_name;
 use crate::{audio, focus, wide};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{BST_CHECKED, CB_SETCUEBANNER, WC_COMBOBOXW};
+use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -17,6 +18,9 @@ pub const CLASS: PCWSTR = w!("CapDialSettings");
 const SPEEDS: [(Speed, &str); 3] = [(Speed::Slow, "Slow"), (Speed::Normal, "Normal"), (Speed::Fast, "Fast")];
 const FIRMNESSES: [(Firmness, &str); 3] = [(Firmness::Light, "Light"), (Firmness::Normal, "Normal"), (Firmness::Firm, "Firm")];
 const SIZES: [(DialSize, &str); 3] = [(DialSize::Small, "Small"), (DialSize::Medium, "Medium"), (DialSize::Large, "Large")];
+const PAIRS: [(Pair, &str); 3] = [(Pair::Nothing, "Nothing"), (Pair::Tracks, "Previous / next track"), (Pair::Outputs, "Previous / next output")];
+const DOUBLES: [(u64, &str); 5] = [(300, "0.3 seconds"), (400, "0.4 seconds"), (500, "0.5 seconds"), (600, "0.6 seconds"), (800, "0.8 seconds")];
+const HOLDS: [(u64, &str); 5] = [(500, "0.5 seconds"), (600, "0.6 seconds"), (800, "0.8 seconds"), (1000, "1 second"), (1500, "1.5 seconds")];
 
 pub const ID_STARTUP: i32 = 10;
 pub const ID_LOGIN: i32 = 11;
@@ -27,20 +31,29 @@ pub const ID_REMOVE: i32 = 15;
 pub const ID_OPEN: i32 = 16;
 pub const ID_ADD: i32 = 17;
 pub const ID_SIZE: i32 = 18;
-pub const ID_TILT: i32 = 19;
+pub const ID_YOUTUBE: i32 = 19;
+pub const ID_TILT_SIDEWAYS: i32 = 20;
+pub const ID_TILT_FRONT: i32 = 21;
+pub const ID_DOUBLE: i32 = 22;
+pub const ID_HOLD: i32 = 23;
+pub const ID_TABS: i32 = 24;
 /// Plus the row.
 pub const ID_TICK: i32 = 100;
 pub const ID_NAME: i32 = 200;
+/// Plus 0 for press, 1 for double press, 2 for hold, 3 for the left button and 4 for the right one.
+pub const ID_OPERATION: i32 = 300;
 
 const WIDTH: i32 = 570;
 const ROW: i32 = 28;
+/// Where a page starts, below the tabs.
+const TOP: i32 = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form { pub settings: Settings, pub start_with_windows: bool }
 
 struct Row { device: String, tick: HWND, name: HWND }
 
-struct State { rows: Vec<Row>, speed: HWND, firmness: HWND, size: HWND, tilt: HWND, startup: HWND, login: HWND, logins: Vec<Option<String>>, list: HWND, programs: Vec<String>, open: HWND, result: Option<Form> }
+struct State { rows: Vec<Row>, speed: HWND, firmness: HWND, size: HWND, operations: [HWND; 5], choices: Vec<Operation>, tilts: [HWND; 2], youtube: HWND, double: HWND, hold: HWND, tabs: HWND, pages: Vec<(HWND, usize)>, startup: HWND, login: HWND, logins: Vec<Option<String>>, list: HWND, programs: Vec<String>, open: HWND, result: Option<Form> }
 
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
 
@@ -56,14 +69,29 @@ pub fn output_rows(settings: &Settings, connected: &[String]) -> Vec<(Output, bo
     rows
 }
 
-/// "MSI G27C4X (NVIDIA High Definition Audio)" is best known by its first part, "Speakers (EMEET M0)" by its second.
-fn short_name(device: &str) -> String {
-    let Some((kind, rest)) = device.split_once(" (") else { return device.into() };
-    let generic = ["speakers", "speaker", "headphones", "headphone", "headset", "headset earphone"].contains(&kind.to_lowercase().as_str());
-    if generic { rest.strip_suffix(')').unwrap_or(rest).into() } else { kind.into() }
+/// Everything a press or a button can do, with its name. `used` outputs that aren't offered are added.
+fn operations(offered: &[(Output, bool, bool)], used: &[&Operation]) -> Vec<(Operation, String)> {
+    let mut all: Vec<(Operation, String)> = [
+        (Operation::Nothing, "Nothing"), (Operation::Mute, "Mute"), (Operation::NextOutput, "Next output"), (Operation::PlayPause, "Play / pause"),
+        (Operation::NextTrack, "Next track"), (Operation::PreviousTrack, "Previous track"), (Operation::OpenSettings, "Open Settings"),
+    ].map(|(o, name)| (o, name.to_string())).to_vec();
+    all.extend(offered.iter().map(|(o, _, _)| (Operation::Output(o.device.clone()), format!("Go to {}", o.label))));
+    for operation in used {
+        if let Operation::Output(device) = operation && position(&all, operation).is_none() { all.push(((*operation).clone(), format!("Go to {}", short_name(device)))); }
+    }
+    all
 }
 
-struct Ui { hwnd: HWND, font: HFONT, scale: f32 }
+fn position(all: &[(Operation, String)], wanted: &Operation) -> Option<usize> {
+    all.iter().position(|(o, _)| match (o, wanted) {
+        (Operation::Output(here), Operation::Output(saved)) => audio::is_device(here, saved) || audio::is_device(saved, here),
+        _ => o == wanted,
+    })
+}
+
+/// Controls made while `page` is `EVERY_PAGE` show on both tabs.
+struct Ui { hwnd: HWND, font: HFONT, scale: f32, page: Cell<usize>, pages: RefCell<Vec<(HWND, usize)>> }
+const EVERY_PAGE: usize = usize::MAX;
 
 impl Ui {
     fn new() -> Option<Self> {
@@ -76,7 +104,7 @@ impl Ui {
                 if let Ok(icon) = icon::load(Icon::Normal, GetSystemMetrics(metric)) { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize))); }
             }
             let font = CreateFontW(-(12.0 * scale).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-            Some(Self { hwnd, font, scale })
+            Some(Self { hwnd, font, scale, page: Cell::new(EVERY_PAGE), pages: RefCell::default() })
         }
     }
 
@@ -87,6 +115,7 @@ impl Ui {
             let ex = if class == w!("EDIT") || class == w!("LISTBOX") { WS_EX_CLIENTEDGE } else { WINDOW_EX_STYLE(0) };
             let hwnd = CreateWindowExW(ex, class, PCWSTR(wide(text).as_ptr()), WS_CHILD | WS_VISIBLE | style, self.s(x), self.s(y), self.s(w), self.s(h), Some(self.hwnd), Some(HMENU(id as usize as *mut _)), None, None).unwrap_or_default();
             SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
+            if self.page.get() != EVERY_PAGE { self.pages.borrow_mut().push((hwnd, self.page.get())); }
             hwnd
         }
     }
@@ -97,6 +126,25 @@ impl Ui {
         let combo = self.child(WC_COMBOBOXW, "", WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32), (at.0, at.1, at.2, 240), id);
         for item in items { add(combo, CB_ADDSTRING, item); }
         send(combo, CB_SETCURSEL, selected, 0);
+        combo
+    }
+
+    fn tabs(&self, names: &[&str], at: (i32, i32, i32, i32)) -> HWND {
+        unsafe { let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_TAB_CLASSES }); }
+        let tabs = self.child(WC_TABCONTROLW, "", WS_TABSTOP, at, ID_TABS);
+        for (i, name) in names.iter().enumerate() {
+            let mut name = wide(name);
+            let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() };
+            send(tabs, TCM_INSERTITEMW, i, &item as *const _ as isize);
+        }
+        tabs
+    }
+
+    /// A label with a list to choose from after it; `y` moves on to the next row.
+    fn choice<T: PartialEq>(&self, label: &str, choices: &[(T, &str)], now: &T, default: usize, y: &mut i32, id: i32) -> HWND {
+        self.label(label, 16, *y + 4, 160);
+        let combo = self.combo(&choices.iter().map(|c| c.1).collect::<Vec<_>>(), choices.iter().position(|c| c.0 == *now).unwrap_or(default), (190, *y, 240), id);
+        *y += 32;
         combo
     }
 
@@ -172,9 +220,11 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     let ui = Ui::new()?;
     let settings = &form.settings;
 
-    ui.label("Pressing the cap goes through the ticked outputs", 16, 14, 330);
-    ui.label("Shown as", 396, 14, 150);
-    let mut y = 36;
+    let tabs = ui.tabs(&["General", "Controls"], (12, 10, WIDTH - 24, 26));
+    ui.page.set(0);
+    ui.label("“Next output” goes through the ticked outputs", 16, TOP, 330);
+    ui.label("Shown as", 396, TOP, 150);
+    let mut y = TOP + 22;
     let offered = output_rows(settings, connected);
     let rows: Vec<Row> = offered.iter().enumerate().map(|(i, (output, on, here))| {
         let text = if *here { output.device.clone() } else { format!("{} (not connected)", output.device) };
@@ -188,15 +238,8 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     ui.label("Volume speed", 16, y + 4, 140);
     let speed = ui.combo(&SPEEDS.map(|s| s.1), SPEEDS.iter().position(|s| s.0 == settings.speed).unwrap_or(1), (160, y, 140), ID_SPEED);
     y += 32;
-    ui.label("Press firmness", 16, y + 4, 140);
-    let firmness = ui.combo(&FIRMNESSES.map(|f| f.1), FIRMNESSES.iter().position(|f| f.0 == settings.firmness).unwrap_or(1), (160, y, 140), ID_FIRMNESS);
-
-    y += 32;
     ui.label("Dial size", 16, y + 4, 140);
     let size = ui.combo(&SIZES.map(|s| s.1), SIZES.iter().position(|s| s.0 == settings.dial_size).unwrap_or(1), (160, y, 140), ID_SIZE);
-
-    y += 32;
-    let tilt = ui.tick("Tilt the cap to change track, or to skip in a YouTube video", settings.tilt_for_tracks, (16, y, 400), ID_TILT);
 
     y += 38;
     let startup = ui.tick("Start with Windows", form.start_with_windows, (16, y, 300), ID_STARTUP);
@@ -224,18 +267,51 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     send(open, CB_SETCUEBANNER, 0, cue.as_ptr() as isize);
     ui.child(w!("BUTTON"), "Add", WS_TABSTOP, (466, y, 88, 26), ID_ADD);
 
-    y += 46;
+    let general_ends = y;
+    ui.page.set(1);
+    y = TOP - 4;
+    let controls = &settings.controls;
+    let used = [&controls.press, &controls.double_press, &controls.hold, &controls.left_button, &controls.right_button];
+    let choices = operations(&offered, &used);
+    let names: Vec<&str> = choices.iter().map(|c| c.1.as_str()).collect();
+    let operation = |i: usize, label: &str, y: &mut i32| {
+        ui.label(label, 16, *y + 4, 160);
+        let combo = ui.combo(&names, position(&choices, used[i]).unwrap_or(0), (190, *y, 240), ID_OPERATION + i as i32);
+        *y += 32;
+        combo
+    };
+    let [press, double_press, hold_down] = ["Press", "Double press", "Hold down"].into_iter().enumerate().map(|(i, label)| operation(i, label, &mut y)).collect::<Vec<_>>().try_into().ok()?;
+    let sideways = ui.choice("Tilt left / right", &PAIRS, &controls.tilt_sideways, 1, &mut y, ID_TILT_SIDEWAYS);
+    let front = ui.choice("Tilt back / forward", &PAIRS, &controls.tilt_front, 0, &mut y, ID_TILT_FRONT);
+    let youtube = ui.tick("With YouTube in front, tilt to skip and to change chapter instead", controls.youtube, (190, y, 370), ID_YOUTUBE);
+    y += 34;
+    let left = operation(3, "Left button", &mut y);
+    let right = operation(4, "Right button", &mut y);
+    y += 14;
+    let firmness = ui.choice("Press firmness", &FIRMNESSES, &settings.firmness, 1, &mut y, ID_FIRMNESS);
+    let double = ui.choice("Double press within", &DOUBLES, &controls.double_press_ms, 1, &mut y, ID_DOUBLE);
+    let hold = ui.choice("Hold down for", &HOLDS, &controls.hold_ms, 1, &mut y, ID_HOLD);
+
+    ui.page.set(EVERY_PAGE);
+    y = general_ends.max(y - 26) + 46;
     ui.child(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), (370, y, 88, 28), IDOK.0);
     ui.child(w!("BUTTON"), "Cancel", WS_TABSTOP, (466, y, 88, 28), IDCANCEL.0);
 
-    STATE.with(|s| *s.borrow_mut() = Some(State { rows, speed, firmness, size, tilt, startup, login, logins, list, programs: settings.ignored_programs.clone(), open, result: None }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { rows, speed, firmness, size, operations: [press, double_press, hold_down, left, right], choices: choices.into_iter().map(|c| c.0).collect(), tilts: [sideways, front], youtube, double, hold, tabs, pages: ui.pages.take(), startup, login, logins, list, programs: settings.ignored_programs.clone(), open, result: None }));
     show_programs();
+    show_page();
     ui.show(y + 44);
     ui.run();
     STATE.with(|s| s.borrow_mut().take())?.result
 }
 
 // Window calls below can come straight back into wnd_proc, so none is made while STATE is borrowed for writing.
+
+fn show_page() {
+    let Some((tabs, pages)) = STATE.with(|s| s.borrow().as_ref().map(|s| (s.tabs, s.pages.clone()))) else { return };
+    let page = send(tabs, TCM_GETCURSEL, 0, 0).max(0) as usize;
+    for (control, on) in pages { unsafe { let _ = ShowWindow(control, if on == page { SW_SHOW } else { SW_HIDE }); } }
+}
 
 fn show_programs() {
     let Some((list, programs)) = STATE.with(|s| s.borrow().as_ref().map(|s| (s.list, s.programs.clone()))) else { return };
@@ -277,7 +353,23 @@ fn read_form() -> Option<Form> {
             speed: SPEEDS.get(selected(s.speed)).map_or_else(Speed::default, |s| s.0),
             firmness: FIRMNESSES.get(selected(s.firmness)).map_or_else(Firmness::default, |f| f.0),
             dial_size: SIZES.get(selected(s.size)).map_or_else(DialSize::default, |s| s.0),
-            tilt_for_tracks: ticked(s.tilt),
+            controls: {
+                let operation = |i: usize| s.choices.get(selected(s.operations[i])).cloned().unwrap_or(Operation::Nothing);
+                let pair = |i: usize| PAIRS.get(selected(s.tilts[i])).map_or(Pair::Nothing, |p| p.0);
+                let standard = Controls::default();
+                Controls {
+                    press: operation(0),
+                    double_press: operation(1),
+                    hold: operation(2),
+                    left_button: operation(3),
+                    right_button: operation(4),
+                    tilt_sideways: pair(0),
+                    tilt_front: pair(1),
+                    youtube: ticked(s.youtube),
+                    double_press_ms: DOUBLES.get(selected(s.double)).map_or(standard.double_press_ms, |d| d.0),
+                    hold_ms: HOLDS.get(selected(s.hold)).map_or(standard.hold_ms, |h| h.0),
+                }
+            },
             ignored_programs: s.programs.clone(),
             login_output: s.logins.get(selected(s.login)).cloned().flatten(),
         },
@@ -288,6 +380,10 @@ fn read_form() -> Option<Form> {
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // Closed by a sent rather than a posted message, `run` would go on waiting for the next one.
     if msg == WM_DESTROY { unsafe { let _ = PostMessageW(None, WM_NULL, WPARAM(0), LPARAM(0)); } }
+    if msg == WM_NOTIFY && lparam.0 != 0 && unsafe { (*(lparam.0 as *const NMHDR)).code } == TCN_SELCHANGE {
+        show_page();
+        return LRESULT(0);
+    }
     if msg == WM_COMMAND {
         let (id, what) = ((wparam.0 & 0xffff) as i32, (wparam.0 >> 16) as u32);
         match id {
@@ -316,10 +412,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_names_say_what_the_device_is() {
-        assert_eq!(short_name("Speakers (EMEET OfficeCore M0 Plus)"), "EMEET OfficeCore M0 Plus");
-        assert_eq!(short_name("Speakers (Realtek(R) Audio)"), "Realtek(R) Audio");
-        assert_eq!(short_name("MSI G27C4X (NVIDIA High Definition Audio)"), "MSI G27C4X");
+    fn offers_an_output_that_is_gone_but_still_in_use() {
+        let offered = [(Output { device: "Speakers (Realtek(R) Audio)".into(), label: "Speakers".into() }, true, true)];
+        let (here, gone) = (Operation::Output("Speakers (Realtek(R) Audio)".into()), Operation::Output("Speakers (EMEET M0)".into()));
+        let all = operations(&offered, &[&here, &gone, &gone]);
+        assert_eq!(all[7..].iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["Go to Speakers", "Go to EMEET M0"]);
+        assert_eq!((position(&all, &here), position(&all, &gone), position(&all, &Operation::Mute)), (Some(7), Some(8), Some(1)));
     }
 
     #[test]

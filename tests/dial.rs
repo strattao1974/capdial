@@ -1,5 +1,5 @@
-use capdial::dial::{Action, Dial, Direction, Motion};
-use capdial::settings::{Firmness, Speed};
+use capdial::dial::{Action, Button, Dial, Direction, Motion};
+use capdial::settings::{Controls, Firmness, Operation, Pair, Settings, Speed};
 
 /// (time, motion) of one step of the recording made on 2026-12-31.
 fn recorded(step: &str) -> Vec<(u64, Motion)> {
@@ -19,17 +19,17 @@ fn play(step: &str) -> (usize, f32, f32) { play_with(step, Speed::Normal, Firmne
 fn play_with(step: &str, speed: Speed, firmness: Firmness) -> (usize, f32, f32) {
     let mut dial = Dial::default();
     dial.set_feel(speed, firmness);
-    let (mut switches, mut up, mut down) = (0, 0.0, 0.0);
+    let (mut presses, mut up, mut down) = (0, 0.0, 0.0);
     for (t, m) in recorded(step) {
         match dial.moved(t, m, false) {
-            Some(Action::SwitchOutput) => switches += 1,
+            Some(Action::Press) => presses += 1,
             Some(Action::Volume(v)) if v > 0.0 => up += v,
             Some(Action::Volume(v)) => down -= v,
             Some(other) => panic!("{other:?} at {t} ms of {step}"),
             None => {}
         }
     }
-    (switches, up, down)
+    (presses, up, down)
 }
 
 /// Sends push and twist every 20 ms from `from` to `to`; returns what happened.
@@ -40,25 +40,25 @@ fn hold(dial: &mut Dial, from: u64, to: u64, push: i16, twist: i16, suspended: b
 /// A short press that starts at `from`, and its release.
 fn press(dial: &mut Dial, from: u64) -> Vec<Action> { [hold(dial, from, from + 200, 350, 0, false), hold(dial, from + 200, from + 400, 0, 0, false)].concat() }
 
-fn switches(a: &[Action]) -> usize { a.iter().filter(|a| **a == Action::SwitchOutput).count() }
+fn presses(a: &[Action]) -> usize { a.iter().filter(|a| **a == Action::Press).count() }
 
 #[test]
 fn a_resting_hand_does_nothing() { assert_eq!(play("rest"), (0, 0.0, 0.0)); }
 
 #[test]
-fn every_full_press_switches_once_and_leaves_the_volume_alone() { assert_eq!(play("press"), (7, 0.0, 0.0)); }
+fn every_full_press_counts_once_and_leaves_the_volume_alone() { assert_eq!(play("press"), (7, 0.0, 0.0)); }
 
 #[test]
-fn twisting_changes_the_volume_both_ways_and_never_switches() {
-    let (switches, up, down) = play("twist");
-    assert_eq!(switches, 0);
+fn twisting_changes_the_volume_both_ways_and_never_counts_as_a_press() {
+    let (presses, up, down) = play("twist");
+    assert_eq!(presses, 0);
     assert!(up > 40.0 && down > 40.0, "up {up} down {down}");
 }
 
 #[test]
 fn twists_and_presses_in_turn_are_told_apart() {
-    let (switches, up, down) = play("both");
-    assert_eq!(switches, 5);
+    let (presses, up, down) = play("both");
+    assert_eq!(presses, 5);
     assert!(up > 5.0 && down > 5.0, "up {up} down {down}");
 }
 
@@ -71,19 +71,65 @@ fn a_small_twist_is_much_slower_than_a_full_one() {
 }
 
 #[test]
-fn a_short_press_switches_when_it_is_let_go() {
+fn a_short_press_counts_when_it_is_let_go() {
     let mut d = Dial::default();
     assert!(hold(&mut d, 0, 400, 350, 0, false).is_empty());
-    assert_eq!(hold(&mut d, 400, 1000, 0, 0, false), [Action::SwitchOutput]);
+    assert_eq!(hold(&mut d, 400, 1000, 0, 0, false), [Action::Press]);
 }
 
 #[test]
-fn holding_the_cap_down_mutes_once_and_does_not_switch() {
+fn a_second_press_soon_after_counts_as_soon_as_it_goes_down() {
+    let mut d = Dial::default();
+    assert_eq!(press(&mut d, 0), [Action::Press]);
+    assert_eq!(hold(&mut d, 400, 420, 350, 0, false), [Action::DoublePress]);
+    assert!(hold(&mut d, 420, 2000, 350, 0, false).is_empty(), "holding the second press must not mute");
+    assert!(hold(&mut d, 2000, 2200, 0, 0, false).is_empty());
+    assert_eq!(press(&mut d, 2200), [Action::Press], "a third press starts over");
+}
+
+#[test]
+fn a_quick_double_press_counts() {
+    let mut d = Dial::default();
+    assert_eq!(hold(&mut d, 0, 80, 350, 0, false), []);
+    assert_eq!(hold(&mut d, 80, 140, 0, 0, false), [Action::Press]);
+    assert_eq!(hold(&mut d, 140, 220, 350, 0, false), [Action::DoublePress]);
+}
+
+#[test]
+fn a_later_second_press_is_a_press_of_its_own() {
+    let mut d = Dial::default();
+    assert_eq!(press(&mut d, 0), [Action::Press]);
+    hold(&mut d, 400, 600, 0, 0, false);
+    assert_eq!(press(&mut d, 600), [Action::Press]);
+}
+
+#[test]
+fn a_3d_program_a_tilt_or_a_hold_in_between_breaks_up_a_double_press() {
+    let mut d = Dial::default();
+    press(&mut d, 0);
+    hold(&mut d, 400, 420, 0, 0, true);
+    hold(&mut d, 420, 580, 0, 0, false);
+    assert_eq!(press(&mut d, 580), [Action::Press]);
+
+    let mut d = Dial::default();
+    press(&mut d, 0);
+    assert_eq!(tilt(&mut d, 400, 440, 300, 0, (0, 0)), [RIGHT]);
+    tilt(&mut d, 440, 480, 0, 0, (0, 0));
+    assert_eq!(press(&mut d, 480), [Action::Press]);
+
+    let mut d = Dial::default();
+    assert_eq!(hold(&mut d, 0, 800, 350, 0, false), [Action::Hold]);
+    hold(&mut d, 800, 900, 0, 0, false);
+    assert_eq!(press(&mut d, 900), [Action::Press]);
+}
+
+#[test]
+fn holding_the_cap_down_is_not_a_short_press() {
     let mut d = Dial::default();
     assert!(hold(&mut d, 0, 600, 350, 0, false).is_empty());
-    assert_eq!(hold(&mut d, 600, 3000, 350, 0, false), [Action::ToggleMute]);
+    assert_eq!(hold(&mut d, 600, 3000, 350, 0, false), [Action::Hold]);
     assert!(hold(&mut d, 3000, 3400, 0, 0, false).is_empty());
-    assert_eq!(press(&mut d, 3400), [Action::SwitchOutput]);
+    assert_eq!(press(&mut d, 3400), [Action::Press]);
 }
 
 #[test]
@@ -95,13 +141,13 @@ fn a_press_is_dropped_when_a_3d_program_comes_to_the_front() {
 }
 
 #[test]
-fn pushing_down_during_a_twist_does_not_switch_even_after_the_twist_ends() {
+fn pushing_down_during_a_twist_does_not_count_even_after_the_twist_ends() {
     let mut d = Dial::default();
     hold(&mut d, 0, 400, 0, 300, false);
-    assert_eq!(switches(&hold(&mut d, 400, 600, 350, 300, false)), 0);
-    assert_eq!(switches(&hold(&mut d, 600, 1200, 350, 0, false)), 0);
+    assert_eq!(presses(&hold(&mut d, 400, 600, 350, 300, false)), 0);
+    assert_eq!(presses(&hold(&mut d, 600, 1200, 350, 0, false)), 0);
     hold(&mut d, 1200, 1500, 0, 0, false);
-    assert_eq!(switches(&press(&mut d, 1500)), 1);
+    assert_eq!(presses(&press(&mut d, 1500)), 1);
 }
 
 #[test]
@@ -130,7 +176,7 @@ fn works_at_once_after_a_3d_program_if_the_cap_was_left_alone() {
     // The cap goes quiet once centred, so the next report can come much later.
     d.moved(500, Motion::Push(0), true);
     d.moved(500, Motion::Twist(0), true);
-    assert_eq!(switches(&press(&mut d, 60_000)), 1);
+    assert_eq!(presses(&press(&mut d, 60_000)), 1);
 }
 
 #[test]
@@ -214,11 +260,11 @@ fn a_tilt_that_also_pushes_and_twists_is_only_a_tilt() {
     let mut d = Dial::default();
     assert_eq!(first(tilt(&mut d, 0, 1000, 300, 0, (350, 100))), [RIGHT]);
     assert!(tilt(&mut d, 1000, 1400, 0, 0, (0, 0)).is_empty());
-    assert_eq!(press(&mut d, 1400), [Action::SwitchOutput]);
+    assert_eq!(press(&mut d, 1400), [Action::Press]);
 }
 
 #[test]
-fn a_press_that_turns_into_a_tilt_does_not_switch_or_mute() {
+fn a_press_that_turns_into_a_tilt_does_nothing_else() {
     let mut d = Dial::default();
     hold(&mut d, 0, 100, 350, 0, false);
     assert_eq!(first(tilt(&mut d, 100, 1000, 300, 0, (350, 0))), [RIGHT]);
@@ -246,5 +292,44 @@ fn tilting_can_be_turned_off() {
     let mut d = Dial::default();
     d.set_tilt(false);
     assert!(tilt(&mut d, 0, 1000, 300, 0, (0, 0)).is_empty());
-    assert_eq!(press(&mut d, 1000), [Action::SwitchOutput]);
+    assert_eq!(press(&mut d, 1000), [Action::Press]);
+}
+
+fn with(controls: Controls) -> Dial {
+    let mut d = Dial::default();
+    d.apply(&Settings { controls, ..Default::default() });
+    d
+}
+
+#[test]
+fn the_times_for_a_double_press_and_a_hold_can_be_chosen() {
+    let mut d = with(Controls { double_press_ms: 800, hold_ms: 1000, ..Default::default() });
+    assert_eq!(press(&mut d, 0), [Action::Press]);
+    hold(&mut d, 400, 900, 0, 0, false);
+    assert_eq!(hold(&mut d, 900, 920, 350, 0, false), [Action::DoublePress]);
+    hold(&mut d, 920, 3000, 0, 0, false);
+    assert!(hold(&mut d, 3000, 4000, 350, 0, false).is_empty());
+    assert_eq!(hold(&mut d, 4000, 4100, 350, 0, false), [Action::Hold]);
+}
+
+#[test]
+fn without_a_double_press_every_press_counts() {
+    let mut d = with(Controls { double_press: Operation::Nothing, ..Default::default() });
+    assert_eq!([press(&mut d, 0), press(&mut d, 400)].concat(), [Action::Press, Action::Press]);
+}
+
+#[test]
+fn tilts_are_noticed_only_when_they_do_something() {
+    let off = Controls { tilt_sideways: Pair::Nothing, tilt_front: Pair::Nothing, youtube: false, ..Default::default() };
+    for (controls, count) in [(off.clone(), 0), (Controls { youtube: true, ..off.clone() }, 1), (Controls { tilt_front: Pair::Outputs, ..off }, 1)] {
+        assert_eq!(tilt(&mut with(controls), 0, 200, 300, 0, (0, 0)).len(), count);
+    }
+}
+
+#[test]
+fn a_side_button_counts_once_when_it_goes_down() {
+    let mut d = Dial::default();
+    let mut to = |down, suspended| d.moved(0, Motion::Buttons(down), suspended);
+    assert_eq!([to(1, false), to(1, false), to(3, false), to(0, false)], [Some(Action::Button(Button::Left)), None, Some(Action::Button(Button::Right)), None]);
+    assert_eq!([to(1, true), to(1, false), to(0, false), to(4, false)], [None; 4], "pressed in a 3D program, or not a side button");
 }

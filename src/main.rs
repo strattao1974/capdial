@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use capdial::audio::{self, Volume};
-use capdial::dial::{Action, Dial, Direction};
+use capdial::dial::{Action, Button, Dial, Direction};
 use capdial::osd::{Message, Osd};
 use capdial::icon::{self, Icon};
 use capdial::options::{self, Form};
-use capdial::settings::{self, Settings};
+use capdial::settings::{self, Operation, Output, Pair, Settings};
 use capdial::{focus, media, spacemouse, startup};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -25,6 +25,7 @@ const ID_PAUSE: usize = 1;
 const ID_SETTINGS: usize = 2;
 const ID_QUIT: usize = 3;
 const LOGIN_TIMER: usize = 1;
+const PRESS_TIMER: usize = 2;
 /// At login a USB dongle can show up a little after the desktop does.
 const LOGIN_WAIT_SECS: u64 = 90;
 /// After this pause the volume is read again, in case something else changed it.
@@ -37,6 +38,10 @@ struct App {
     paused: Cell<bool>,
     dial: RefCell<Dial>,
     volume: RefCell<Option<(Volume, Instant)>>,
+    /// What the last press is for, once it can no longer become a double press.
+    waiting: RefCell<Option<Operation>>,
+    /// The output the last press muted, for a double press to undo.
+    muted_by_press: RefCell<Option<Volume>>,
     icons: [HICON; 2],
     taskbar_created: u32,
 }
@@ -53,29 +58,109 @@ impl App {
             let action = self.dial.borrow_mut().moved(now, motion, suspended);
             match action {
                 Some(Action::Volume(by)) => self.change_volume(by),
-                Some(Action::SwitchOutput) => self.switch_output(hwnd),
-                Some(Action::ToggleMute) => self.with_volume(|v| v.set_muted(!v.shown().1)),
-                Some(Action::Tilt { to, again }) => self.tilt(to, again),
+                Some(Action::Press) => self.press(hwnd),
+                Some(Action::DoublePress) => self.double_press(hwnd),
+                Some(Action::Hold) => {
+                    self.finish_waiting(hwnd);
+                    let operation = self.settings.borrow().controls.hold.clone();
+                    self.perform(hwnd, operation, None);
+                }
+                Some(Action::Button(button)) => {
+                    let controls = self.settings.borrow().controls.clone();
+                    self.perform(hwnd, if button == Button::Left { controls.left_button } else { controls.right_button }, None);
+                }
+                Some(Action::Tilt { to, again }) => self.tilt(hwnd, to, again),
                 None => {}
             }
         }
     }
 
-    fn tilt(&self, to: Direction, again: bool) {
+    /// Mutes at once, for a double press to undo. Everything else waits until it can no longer become a double press,
+    /// also ending a mute, which would let out a burst of sound.
+    fn press(&self, hwnd: HWND) {
+        self.finish_waiting(hwnd);
+        self.muted_by_press.take();
+        let controls = self.settings.borrow().controls.clone();
+        match controls.press {
+            now if controls.double_press == Operation::Nothing => return self.perform(hwnd, now, None),
+            Operation::Nothing => return,
+            Operation::Mute => self.with_volume(|v| {
+                if v.shown().1 {
+                    self.waiting.replace(Some(Operation::Mute));
+                    return Ok(v.shown());
+                }
+                let shown = v.set_muted(true)?;
+                self.muted_by_press.replace(Some(v.clone()));
+                Ok(shown)
+            }),
+            later => { self.waiting.replace(Some(later)); }
+        }
+        // A little longer than the dial waits, so it can't happen just before a second press.
+        if self.waiting.borrow().is_some() { unsafe { SetTimer(Some(hwnd), PRESS_TIMER, controls.double_press_ms as u32 + 50, None); } }
+    }
+
+    fn double_press(&self, hwnd: HWND) {
+        self.waiting.take();
+        let undo = self.muted_by_press.take();
+        let operation = self.settings.borrow().controls.double_press.clone();
+        self.perform(hwnd, operation, undo);
+    }
+
+    /// Does what the last press was for, if that is still to come.
+    fn finish_waiting(&self, hwnd: HWND) {
+        unsafe { let _ = KillTimer(Some(hwnd), PRESS_TIMER); }
+        match self.waiting.take() {
+            // Not the other way round: turning the volume up may have ended the mute already.
+            Some(Operation::Mute) => self.with_volume(|v| v.set_muted(false)),
+            Some(operation) => self.perform(hwnd, operation, None),
+            None => {}
+        }
+    }
+
+    /// `undo`: the output that the first half of a double press muted.
+    fn perform(&self, hwnd: HWND, operation: Operation, undo: Option<Volume>) {
+        match &operation {
+            Operation::NextOutput => return self.switch_output(hwnd, undo, audio::next_output),
+            Operation::Output(device) => return self.switch_output(hwnd, undo, |outputs, connected, _| audio::output_named(outputs, connected, device)),
+            _ => {}
+        }
+        if let Some(mut muted) = undo {
+            let _ = muted.set_muted(false);
+            self.volume.take();
+        }
+        match operation {
+            Operation::Mute => self.with_volume(|v| v.set_muted(!v.shown().1)),
+            Operation::PlayPause => self.skip(media::play_pause(), Message::PlayPause),
+            Operation::NextTrack => self.skip(media::track(true), Message::Track { next: true }),
+            Operation::PreviousTrack => self.skip(media::track(false), Message::Track { next: false }),
+            // Posted, because the window runs its own message loop until it is closed.
+            Operation::OpenSettings => unsafe { let _ = PostMessageW(Some(hwnd), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0)); },
+            Operation::Nothing | Operation::NextOutput | Operation::Output(_) => {}
+        }
+    }
+
+    fn skip(&self, done: bool, message: Message) { self.osd.show(if done { message } else { Message::Text("Couldn't do that".into()) }); }
+
+    fn tilt(&self, hwnd: HWND, to: Direction, again: bool) {
         let forward = matches!(to, Direction::Right | Direction::Forward);
         let sideways = matches!(to, Direction::Left | Direction::Right);
-        // YouTube shows what it does itself, and the pop-up would cover its progress bar.
-        let done = match (focus::youtube_in_front(), sideways, again) {
-            (true, true, _) => media::seek(forward),
-            (true, false, false) => media::chapter(forward),
-            (false, true, false) => {
-                let done = media::track(forward);
-                if done { self.osd.show(Message::Track { next: forward }); }
-                done
-            }
-            _ => true,
-        };
-        if !done { self.osd.show(Message::Text("Couldn't skip".into())); }
+        let controls = self.settings.borrow().controls.clone();
+        if controls.youtube && focus::youtube_in_front() {
+            // YouTube shows what it does itself, and the pop-up would cover its progress bar.
+            let done = if sideways { media::seek(forward) } else { again || media::chapter(forward) };
+            if !done { self.osd.show(Message::Text("Couldn't skip".into())); }
+            return;
+        }
+        if again { return; }
+        match if sideways { controls.tilt_sideways } else { controls.tilt_front } {
+            Pair::Nothing => {}
+            Pair::Tracks => self.perform(hwnd, if forward { Operation::NextTrack } else { Operation::PreviousTrack }, None),
+            Pair::Outputs if forward => self.perform(hwnd, Operation::NextOutput, None),
+            Pair::Outputs => self.switch_output(hwnd, None, |outputs, connected, current| {
+                let backwards: Vec<Output> = outputs.iter().rev().cloned().collect();
+                audio::next_output(&backwards, connected, current)
+            }),
+        }
     }
 
     fn change_volume(&self, by: f32) { self.with_volume(|v| v.change(by)) }
@@ -94,23 +179,24 @@ impl App {
         }
     }
 
-    fn switch_output(&self, hwnd: HWND) {
+    /// `pick` gets the chosen outputs, the connected ones and the current one.
+    fn switch_output(&self, hwnd: HWND, undo: Option<Volume>, pick: impl FnOnce(&[Output], &[(String, String)], &str) -> Result<(String, String), String>) {
         self.stop_waiting(hwnd);
         self.volume.take();
         let outputs = self.settings.borrow().outputs.clone();
-        let trouble = || Message::Text("Couldn't switch".into());
-        let message = match audio::connected() {
-            Ok(all) => match audio::next_output(&outputs, &all, &audio::default_id().unwrap_or_default()) {
-                Ok((label, id)) if audio::set_default(&id).is_ok() => {
-                    let headphones = all.iter().any(|(i, name)| *i == id && audio::is_headphones(name));
-                    Message::Output { label, headphones, level: Volume::open_id(&id).ok().map(|v| v.shown()) }
-                }
-                Ok(_) => trouble(),
-                Err(why) => Message::Text(why),
-            },
-            Err(_) => trouble(),
-        };
-        self.osd.show(message);
+        let trouble = || "Couldn't switch".to_string();
+        let switched = audio::connected().map_err(|_| trouble()).and_then(|all| {
+            let (label, id) = pick(&outputs, &all, &audio::default_id().unwrap_or_default())?;
+            audio::set_default(&id).map_err(|_| trouble())?;
+            let headphones = all.iter().any(|(i, name)| *i == id && audio::is_headphones(name));
+            Ok((label, id, headphones))
+        });
+        // After the switch, so the old output doesn't sound for a moment.
+        if let Some(mut old) = undo { let _ = old.set_muted(false); }
+        self.osd.show(match switched {
+            Ok((label, id, headphones)) => Message::Output { label, headphones, level: Volume::open_id(&id).ok().map(|v| v.shown()) },
+            Err(why) => Message::Text(why),
+        });
     }
 
     /// Goes to the output chosen for login, once it is there.
@@ -127,8 +213,7 @@ impl App {
         let before = Form { settings: self.settings.borrow().clone(), start_with_windows: startup::is_enabled() };
         let names: Vec<String> = audio::connected().unwrap_or_default().into_iter().map(|(_, name)| name).collect();
         let Some(after) = options::ask(&before, &names) else { return };
-        self.dial.borrow_mut().set_feel(after.settings.speed, after.settings.firmness);
-        self.dial.borrow_mut().set_tilt(after.settings.tilt_for_tracks);
+        self.dial.borrow_mut().apply(&after.settings);
         self.osd.set_size(after.settings.dial_size);
         let resized = after.settings.dial_size != before.settings.dial_size;
         let saved = after.settings.save(&settings::dir()).is_ok();
@@ -148,7 +233,7 @@ impl App {
             hIcon: self.icons[paused as usize],
             ..Default::default()
         };
-        let tip = if paused { "CapDial (paused)" } else { "CapDial: twist for volume, press to switch output, hold to mute" };
+        let tip = if paused { "CapDial (paused)" } else { "CapDial: twist for volume, click here for Settings" };
         for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16().take(127)) { *to = from; }
         unsafe { let _ = Shell_NotifyIconW(message, &data); }
     }
@@ -188,6 +273,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_INPUT => app.on_input(hwnd, lparam),
             WM_TIMER if wparam.0 == LOGIN_TIMER => {
                 app.try_login_output(hwnd);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == PRESS_TIMER => {
+                app.finish_waiting(hwnd);
                 return LRESULT(0);
             }
             WM_OPEN_SETTINGS => {
@@ -234,8 +323,7 @@ fn main() -> windows::core::Result<()> {
         let damaged = Settings::keep_damaged(&settings::dir());
         let settings = Settings::load(&settings::dir());
         let mut dial = Dial::default();
-        dial.set_feel(settings.speed, settings.firmness);
-        dial.set_tilt(settings.tilt_for_tracks);
+        dial.apply(&settings);
         let osd = Osd::create()?;
         osd.set_size(settings.dial_size);
         let app = std::rc::Rc::new(App {
@@ -245,6 +333,8 @@ fn main() -> windows::core::Result<()> {
             settings: RefCell::new(settings),
             dial: RefCell::new(dial),
             volume: RefCell::new(None),
+            waiting: RefCell::new(None),
+            muted_by_press: RefCell::new(None),
             icons: [icon::load(Icon::Normal, size)?, icon::load(Icon::Paused, size)?],
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         });
@@ -257,7 +347,7 @@ fn main() -> windows::core::Result<()> {
             SetTimer(Some(hwnd), LOGIN_TIMER, 3000, None);
             app.try_login_output(hwnd);
         } else if !Settings::exist(&settings::dir()) {
-            // The first time: a press does nothing until outputs are chosen.
+            // The first time: switching does nothing until outputs are chosen.
             let _ = PostMessageW(Some(hwnd), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
         }
 

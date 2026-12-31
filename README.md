@@ -1,6 +1,6 @@
 # <img src="assets/capdial.png" width="36" alt=""> CapDial
 
-CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the cap to change the volume. Press it down to switch between your headset and speakers, or hold it down to mute. Tilt it left or right for the previous or next track.
+CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the cap to change the volume. Press it down to mute, or press it twice to switch between your headset and speakers. Tilt it left or right for the previous or next track. You can change what each of these does, and use the two side buttons too.
 
 ![The pop-up showing the volume, muted, and a switch to the headset](docs/dial.png)
 
@@ -26,13 +26,21 @@ To remove it, untick **Start with Windows** in Settings, quit CapDial, and delet
 
 ## Settings
 
-![The Settings window](docs/settings.png)
+![The General tab of the Settings window](docs/settings.png)
 
-- **Outputs:** each short press goes to the next ticked one, when you let go, and skips any that aren't connected. **Shown as** is the name on the pop-up.
-- **Volume speed, press firmness and dial size.**
-- **Tilt:** turn it off if you don't want tilting to do anything.
+- **Outputs:** **Next output** goes to the next ticked one and skips any that aren't connected. **Shown as** is the name on the pop-up.
+- **Volume speed and dial size.**
 - **Output at login:** start the PC on the same output every time. Needs **Start with Windows**.
 - **Programs to ignore:** open the program first, then choose it from the list and click **Add**.
+
+![The Controls tab of the Settings window](docs/controls.png)
+
+- **Press, double press, hold down and the two side buttons:** each can mute, go to the next output or to a particular one, play or pause, change track, open Settings, or do nothing.
+- **Tilt left / right and back / forward:** the previous or next track or output, or nothing.
+- **YouTube:** untick it if tilting should do the same there as everywhere else.
+- **Press firmness, and the times for a double press and for holding down.** A press that mutes does so at once. Anything else, such as play / pause, waits until it can't become a double press. Set **Double press** to **Nothing** and a press never waits.
+
+3Dconnexion's driver has its own actions for the side buttons. If you use them here, turn those off in 3Dconnexion Settings.
 
 The settings are kept in `%APPDATA%\CapDial\settings.json`. If that file gets damaged, CapDial tells you, keeps a copy as `settings.damaged.json` and opens Settings so you can choose again.
 

@@ -6,6 +6,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 /// Like the others it returns whether Windows took the keys; not whether anything is playing.
 pub fn track(next: bool) -> bool { press(&[if next { VK_MEDIA_NEXT_TRACK } else { VK_MEDIA_PREV_TRACK }]) }
 
+pub fn play_pause() -> bool { press(&[VK_MEDIA_PLAY_PAUSE]) }
+
 /// Five seconds in a YouTube video.
 pub fn seek(forward: bool) -> bool { press(&[arrow(forward)]) }
 
@@ -34,8 +36,9 @@ mod tests {
     #[ignore]
     fn presses_the_right_keys() {
         let (none, ctrl) = (HOT_KEY_MODIFIERS(0), MOD_CONTROL);
-        let cases: [(fn(bool) -> bool, bool, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] = [
+        let cases: [(fn(bool) -> bool, bool, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 7] = [
             (track, true, none, VK_MEDIA_NEXT_TRACK), (track, false, none, VK_MEDIA_PREV_TRACK),
+            (|_| play_pause(), true, none, VK_MEDIA_PLAY_PAUSE),
             (seek, true, none, VK_RIGHT), (seek, false, none, VK_LEFT),
             (chapter, true, ctrl, VK_RIGHT), (chapter, false, ctrl, VK_LEFT),
         ];

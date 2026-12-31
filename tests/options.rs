@@ -58,13 +58,27 @@ fn the_settings_window() {
         send(item(h, ID_OPEN), CB_SETCURSEL, 0, 0);
         press(h, ID_ADD);
         press(h, ID_STARTUP);
-        press(h, ID_TILT);
+        send(item(h, ID_OPERATION), CB_SETCURSEL, 3, 0);
+        send(item(h, ID_OPERATION + 1), CB_SETCURSEL, 0, 0);
+        send(item(h, ID_OPERATION + 3), CB_SETCURSEL, 7, 0);
+        send(item(h, ID_OPERATION + 4), CB_SETCURSEL, 6, 0);
+        send(item(h, ID_TILT_SIDEWAYS), CB_SETCURSEL, 0, 0);
+        send(item(h, ID_TILT_FRONT), CB_SETCURSEL, 2, 0);
+        send(item(h, ID_DOUBLE), CB_SETCURSEL, 2, 0);
+        send(item(h, ID_HOLD), CB_SETCURSEL, 3, 0);
+        press(h, ID_YOUTUBE);
         press(h, IDOK.0);
     }).unwrap();
     assert_eq!(changed.settings.outputs.iter().map(|o| (o.device.as_str(), o.label.as_str())).collect::<Vec<_>>(), [(connected[1].as_str(), "Headset"), (connected[0].as_str(), "Monitor")]);
-    assert_eq!((changed.settings.speed, changed.settings.firmness, changed.settings.login_output, changed.start_with_windows), (Speed::Fast, Firmness::Light, None, false));
+    assert_eq!((changed.settings.speed, changed.settings.firmness, changed.settings.login_output.clone(), changed.start_with_windows), (Speed::Fast, Firmness::Light, None, false));
     assert_eq!((same.settings.dial_size, changed.settings.dial_size), (DialSize::Medium, DialSize::Small));
-    assert_eq!((same.settings.tilt_for_tracks, changed.settings.tilt_for_tracks), (true, false));
+    assert_eq!(same.settings.controls, Controls::default());
+    let expected = Controls {
+        press: Operation::PlayPause, double_press: Operation::Nothing, hold: Operation::Mute, left_button: Operation::Output(connected[1].clone()), right_button: Operation::OpenSettings,
+        tilt_sideways: Pair::Nothing, tilt_front: Pair::Outputs, youtube: false, double_press_ms: 500, hold_ms: 1000,
+    };
+    assert_eq!(changed.settings.controls, expected);
+    assert_eq!(with_window(changed.clone(), connected.clone(), |h| press(h, IDOK.0)).unwrap().settings.controls, expected, "it shows what was saved");
     assert_eq!(changed.settings.ignored_programs.len(), 2);
     assert_eq!(changed.settings.ignored_programs[0], "Fusion360.exe");
     assert!(changed.settings.ignored_programs[1].to_lowercase().ends_with(".exe"));

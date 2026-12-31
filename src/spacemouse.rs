@@ -32,6 +32,7 @@ pub fn read(lparam: LPARAM) -> Vec<Motion> {
 
 /// Tilting to the right and tilting forwards count down in the reports.
 /// Report 1 holds x, y and the push; report 2 the two tilts and the twist. Newer models put all six in report 1.
+/// Report 3 holds the buttons.
 fn motions(report: &[u8]) -> Vec<Motion> {
     let axis = |n: usize| report.get(1 + 2 * n..3 + 2 * n).map(|b| i16::from_le_bytes([b[0], b[1]]));
     let turns = |first: usize| {
@@ -41,6 +42,7 @@ fn motions(report: &[u8]) -> Vec<Motion> {
     match report[0] {
         1 => axis(2).map(Motion::Push).into_iter().chain(turns(3)).collect(),
         2 => turns(0).collect(),
+        3 => report.get(1).map(|b| Motion::Buttons(*b)).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -55,6 +57,8 @@ mod tests {
         assert_eq!(motions(&[2, 0, 0, 0, 0, 0xA2, 0xFE]), [Motion::Tilt { side: 0, front: 0 }, Motion::Twist(-350)]);
         assert_eq!(motions(&[2, 7, 0, 0xA2, 0xFE, 0, 0]), [Motion::Tilt { side: 350, front: -7 }, Motion::Twist(0)]);
         assert_eq!(motions(&[1, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 7, 0]), [Motion::Push(5), Motion::Tilt { side: 0, front: 0 }, Motion::Twist(7)]);
-        assert_eq!(motions(&[3, 1, 0]), []);
+        assert_eq!(motions(&[3, 2, 0]), [Motion::Buttons(2)]);
+        assert_eq!(motions(&[3]), []);
+        assert_eq!(motions(&[23, 90]), []);
     }
 }
