@@ -5,9 +5,11 @@ use capdial::settings::{Firmness, Speed};
 fn recorded(step: &str) -> Vec<(u64, Motion)> {
     include_str!("fixtures/recorded-cap.csv").lines().skip(1).map(|l| l.trim().split(',').collect::<Vec<_>>())
         .filter(|c| c[1] == step)
-        .map(|c| {
-            let motion = if c[2] == "1" { Motion::Push(c[6].parse().unwrap()) } else { Motion::Twist(c[9].parse().unwrap()) };
-            (c[0].parse().unwrap(), motion)
+        .flat_map(|c| {
+            let axis = |n: usize| c[n].parse::<i16>().unwrap();
+            let motions = if c[2] == "1" { vec![Motion::Push(axis(6))] } else { vec![Motion::Tilt { side: -axis(8), front: axis(7) }, Motion::Twist(axis(9))] };
+            let t = c[0].parse().unwrap();
+            motions.into_iter().map(move |m| (t, m))
         })
         .collect()
 }
@@ -21,9 +23,9 @@ fn play_with(step: &str, speed: Speed, firmness: Firmness) -> (usize, f32, f32) 
     for (t, m) in recorded(step) {
         match dial.moved(t, m, false) {
             Some(Action::SwitchOutput) => switches += 1,
-            Some(Action::ToggleMute) => panic!("muted at {t} ms of {step}"),
             Some(Action::Volume(v)) if v > 0.0 => up += v,
             Some(Action::Volume(v)) => down -= v,
+            Some(other) => panic!("{other:?} at {t} ms of {step}"),
             None => {}
         }
     }
@@ -144,4 +146,70 @@ fn every_firmness_tells_the_recorded_presses_from_a_resting_hand() {
 fn speed_changes_how_far_the_same_twist_goes() {
     let up = |speed| play_with("twist", speed, Firmness::Normal).1;
     assert!(up(Speed::Slow) < up(Speed::Normal) * 0.6 && up(Speed::Fast) > up(Speed::Normal) * 1.7);
+}
+
+/// Tilts every 20 ms from `from` to `to` with the push and twist that come along; returns what happened.
+fn tilt(dial: &mut Dial, from: u64, to: u64, side: i16, front: i16, (push, twist): (i16, i16)) -> Vec<Action> {
+    (from..to).step_by(20)
+        .flat_map(|t| [(t, Motion::Push(push)), (t, Motion::Tilt { side, front }), (t, Motion::Twist(twist))])
+        .filter_map(|(t, m)| dial.moved(t, m, false)).collect()
+}
+
+const NEXT: Action = Action::Track { next: true };
+const PREVIOUS: Action = Action::Track { next: false };
+
+#[test]
+fn a_tilt_changes_the_track_once_until_the_cap_is_back() {
+    let mut d = Dial::default();
+    assert_eq!(tilt(&mut d, 0, 2000, 300, 0, (0, 0)), [NEXT]);
+    assert!(tilt(&mut d, 2000, 2200, 150, 0, (0, 0)).is_empty());
+    assert!(tilt(&mut d, 2200, 2400, 300, 0, (0, 0)).is_empty(), "it was not back yet");
+    assert!(tilt(&mut d, 2400, 2600, 0, 0, (0, 0)).is_empty());
+    assert_eq!(tilt(&mut d, 2600, 2800, -300, 0, (0, 0)), [PREVIOUS]);
+}
+
+#[test]
+fn a_slight_or_a_forward_tilt_does_nothing() {
+    assert!(tilt(&mut Dial::default(), 0, 1000, 150, 0, (0, 0)).is_empty());
+    assert!(tilt(&mut Dial::default(), 0, 1000, 220, 350, (0, 0)).is_empty());
+}
+
+#[test]
+fn a_tilt_that_also_pushes_and_twists_only_changes_the_track() {
+    let mut d = Dial::default();
+    assert_eq!(tilt(&mut d, 0, 1000, 300, 0, (350, 100)), [NEXT]);
+    assert!(tilt(&mut d, 1000, 1400, 0, 0, (0, 0)).is_empty());
+    assert_eq!(press(&mut d, 1400), [Action::SwitchOutput]);
+}
+
+#[test]
+fn a_press_that_turns_into_a_tilt_does_not_switch_or_mute() {
+    let mut d = Dial::default();
+    hold(&mut d, 0, 100, 350, 0, false);
+    assert_eq!(tilt(&mut d, 100, 1000, 300, 0, (350, 0)), [NEXT]);
+    assert!(tilt(&mut d, 1000, 1400, 0, 0, (0, 0)).is_empty());
+}
+
+#[test]
+fn a_tilt_during_a_stronger_twist_is_ignored() {
+    assert!(tilt(&mut Dial::default(), 0, 500, 250, 0, (0, 350)).iter().all(|a| matches!(a, Action::Volume(_))));
+}
+
+#[test]
+fn a_tilt_begun_in_a_3d_program_is_ignored_until_the_cap_is_let_go() {
+    let mut d = Dial::default();
+    for t in (0..500).step_by(20) {
+        for motion in [Motion::Tilt { side: 300, front: 0 }, Motion::Twist(0)] { assert_eq!(d.moved(t, motion, true), None); }
+    }
+    assert!(tilt(&mut d, 500, 1500, 300, 0, (0, 0)).is_empty());
+    tilt(&mut d, 1500, 1800, 0, 0, (0, 0));
+    assert_eq!(tilt(&mut d, 1800, 2000, 300, 0, (0, 0)), [NEXT]);
+}
+
+#[test]
+fn tilting_can_be_turned_off() {
+    let mut d = Dial::default();
+    d.set_tilt(false);
+    assert!(tilt(&mut d, 0, 1000, 300, 0, (0, 0)).is_empty());
+    assert_eq!(press(&mut d, 1000), [Action::SwitchOutput]);
 }

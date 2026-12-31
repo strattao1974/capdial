@@ -14,6 +14,8 @@ pub struct Settings {
     pub speed: Speed,
     pub firmness: Firmness,
     pub dial_size: DialSize,
+    /// Tilting the cap sideways goes to the previous or next track.
+    pub tilt_for_tracks: bool,
     /// Program file names, such as "Fusion360.exe", in which CapDial does nothing.
     pub ignored_programs: Vec<String>,
     /// Device name of the output to go to when Windows starts; None leaves it alone.
@@ -57,6 +59,7 @@ impl Default for Settings {
             speed: Speed::default(),
             firmness: Firmness::default(),
             dial_size: DialSize::default(),
+            tilt_for_tracks: true,
             ignored_programs: PROGRAMS_3D.map(String::from).to_vec(),
             login_output: None,
         }

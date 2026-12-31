@@ -27,6 +27,7 @@ pub const ID_REMOVE: i32 = 15;
 pub const ID_OPEN: i32 = 16;
 pub const ID_ADD: i32 = 17;
 pub const ID_SIZE: i32 = 18;
+pub const ID_TILT: i32 = 19;
 /// Plus the row.
 pub const ID_TICK: i32 = 100;
 pub const ID_NAME: i32 = 200;
@@ -39,7 +40,7 @@ pub struct Form { pub settings: Settings, pub start_with_windows: bool }
 
 struct Row { device: String, tick: HWND, name: HWND }
 
-struct State { rows: Vec<Row>, speed: HWND, firmness: HWND, size: HWND, startup: HWND, login: HWND, logins: Vec<Option<String>>, list: HWND, programs: Vec<String>, open: HWND, result: Option<Form> }
+struct State { rows: Vec<Row>, speed: HWND, firmness: HWND, size: HWND, tilt: HWND, startup: HWND, login: HWND, logins: Vec<Option<String>>, list: HWND, programs: Vec<String>, open: HWND, result: Option<Form> }
 
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
 
@@ -194,7 +195,10 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     ui.label("Dial size", 16, y + 4, 140);
     let size = ui.combo(&SIZES.map(|s| s.1), SIZES.iter().position(|s| s.0 == settings.dial_size).unwrap_or(1), (160, y, 140), ID_SIZE);
 
-    y += 42;
+    y += 32;
+    let tilt = ui.tick("Tilt the cap left or right for the previous or next track", settings.tilt_for_tracks, (16, y, 400), ID_TILT);
+
+    y += 38;
     let startup = ui.tick("Start with Windows", form.start_with_windows, (16, y, 300), ID_STARTUP);
     y += 30;
     ui.label("Output at login", 16, y + 4, 140);
@@ -224,7 +228,7 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     ui.child(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), (370, y, 88, 28), IDOK.0);
     ui.child(w!("BUTTON"), "Cancel", WS_TABSTOP, (466, y, 88, 28), IDCANCEL.0);
 
-    STATE.with(|s| *s.borrow_mut() = Some(State { rows, speed, firmness, size, startup, login, logins, list, programs: settings.ignored_programs.clone(), open, result: None }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { rows, speed, firmness, size, tilt, startup, login, logins, list, programs: settings.ignored_programs.clone(), open, result: None }));
     show_programs();
     ui.show(y + 44);
     ui.run();
@@ -273,6 +277,7 @@ fn read_form() -> Option<Form> {
             speed: SPEEDS.get(selected(s.speed)).map_or_else(Speed::default, |s| s.0),
             firmness: FIRMNESSES.get(selected(s.firmness)).map_or_else(Firmness::default, |f| f.0),
             dial_size: SIZES.get(selected(s.size)).map_or_else(DialSize::default, |s| s.0),
+            tilt_for_tracks: ticked(s.tilt),
             ignored_programs: s.programs.clone(),
             login_output: s.logins.get(selected(s.login)).cloned().flatten(),
         },

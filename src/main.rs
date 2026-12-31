@@ -6,7 +6,7 @@ use capdial::osd::{Message, Osd};
 use capdial::icon::{self, Icon};
 use capdial::options::{self, Form};
 use capdial::settings::{self, Settings};
-use capdial::{focus, spacemouse, startup};
+use capdial::{focus, media, spacemouse, startup};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::Win32::Foundation::*;
@@ -54,6 +54,7 @@ impl App {
                 Some(Action::Volume(by)) => self.change_volume(by),
                 Some(Action::SwitchOutput) => self.switch_output(hwnd),
                 Some(Action::ToggleMute) => self.with_volume(|v| v.set_muted(!v.shown().1)),
+                Some(Action::Track { next }) => self.osd.show(if media::skip(next) { Message::Track { next } } else { Message::Text("Couldn't change the track".into()) }),
                 None => {}
             }
         }
@@ -109,6 +110,7 @@ impl App {
         let names: Vec<String> = audio::connected().unwrap_or_default().into_iter().map(|(_, name)| name).collect();
         let Some(after) = options::ask(&before, &names) else { return };
         self.dial.borrow_mut().set_feel(after.settings.speed, after.settings.firmness);
+        self.dial.borrow_mut().set_tilt(after.settings.tilt_for_tracks);
         self.osd.set_size(after.settings.dial_size);
         let resized = after.settings.dial_size != before.settings.dial_size;
         let saved = after.settings.save(&settings::dir()).is_ok();
@@ -208,6 +210,7 @@ fn main() -> windows::core::Result<()> {
         let settings = Settings::load(&settings::dir());
         let mut dial = Dial::default();
         dial.set_feel(settings.speed, settings.firmness);
+        dial.set_tilt(settings.tilt_for_tracks);
         let osd = Osd::create()?;
         osd.set_size(settings.dial_size);
         let app = std::rc::Rc::new(App {

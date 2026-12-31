@@ -3,6 +3,7 @@ pub mod dial;
 pub mod focus;
 pub mod options;
 pub mod icon;
+pub mod media;
 pub mod osd;
 pub mod settings;
 pub mod spacemouse;

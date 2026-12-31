@@ -58,11 +58,13 @@ fn the_settings_window() {
         send(item(h, ID_OPEN), CB_SETCURSEL, 0, 0);
         press(h, ID_ADD);
         press(h, ID_STARTUP);
+        press(h, ID_TILT);
         press(h, IDOK.0);
     }).unwrap();
     assert_eq!(changed.settings.outputs.iter().map(|o| (o.device.as_str(), o.label.as_str())).collect::<Vec<_>>(), [(connected[1].as_str(), "Headset"), (connected[0].as_str(), "Monitor")]);
     assert_eq!((changed.settings.speed, changed.settings.firmness, changed.settings.login_output, changed.start_with_windows), (Speed::Fast, Firmness::Light, None, false));
     assert_eq!((same.settings.dial_size, changed.settings.dial_size), (DialSize::Medium, DialSize::Small));
+    assert_eq!((same.settings.tilt_for_tracks, changed.settings.tilt_for_tracks), (true, false));
     assert_eq!(changed.settings.ignored_programs.len(), 2);
     assert_eq!(changed.settings.ignored_programs[0], "Fusion360.exe");
     assert!(changed.settings.ignored_programs[1].to_lowercase().ends_with(".exe"));

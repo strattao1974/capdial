@@ -41,7 +41,7 @@ const BLUE: Rgb = [79.0, 125.0, 255.0];
 const CYAN: Rgb = [53.0, 214.0, 255.0];
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Message { Volume { percent: i32, muted: bool }, Output { label: String, headphones: bool, /** Its volume in percent and whether it is muted, if known. */ level: Option<(i32, bool)> }, Text(String) }
+pub enum Message { Volume { percent: i32, muted: bool }, Output { label: String, headphones: bool, /** Its volume in percent and whether it is muted, if known. */ level: Option<(i32, bool)> }, Track { next: bool }, Text(String) }
 
 /// How visible the pop-up is, from 0 to 1.
 #[derive(Debug)]
@@ -243,7 +243,7 @@ fn draw(picture: &mut Surface, scale: f32, message: &Message) {
     let level = match message {
         Message::Volume { percent, muted } => Some((*percent, *muted)),
         Message::Output { level, .. } => *level,
-        Message::Text(_) => None,
+        Message::Track { .. } | Message::Text(_) => None,
     };
     let volume = level.map(|(percent, muted)| (percent as f32 / 100.0 * ARC_SWEEP, muted));
     let place = |i: usize| {
@@ -290,6 +290,10 @@ fn draw(picture: &mut Surface, scale: f32, message: &Message) {
                 let text = if *muted { "Muted".into() } else { format!("{percent}%") };
                 write(picture, scale, &text, TEXT, 14.0, 400, DIM, (54.0, 76.0), LABEL_HALF);
             }
+        }
+        Message::Track { next } => {
+            write(picture, scale, if *next { "\u{E893}" } else { "\u{E892}" }, SYMBOLS, 36.0, 400, INK, (-42.0, 2.0), TEXT_HALF);
+            write(picture, scale, if *next { "Next track" } else { "Previous track" }, TEXT, 17.0, 600, INK, (8.0, 54.0), TEXT_HALF);
         }
         Message::Text(text) => write(picture, scale, text, TEXT, 17.0, 600, INK, (-36.0, 36.0), TEXT_HALF),
     }
