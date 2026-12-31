@@ -165,7 +165,7 @@ fn first(actions: Vec<Action>) -> Vec<Action> { actions.into_iter().filter(|a| !
 fn a_tilt_counts_once_until_the_cap_is_back() {
     let mut d = Dial::default();
     assert_eq!(first(tilt(&mut d, 0, 2000, 300, 0, (0, 0))), [RIGHT]);
-    assert!(tilt(&mut d, 2000, 2200, 150, 0, (0, 0)).is_empty());
+    assert!(tilt(&mut d, 2000, 2200, 120, 0, (0, 0)).is_empty());
     assert!(first(tilt(&mut d, 2200, 2400, 300, 0, (0, 0))).is_empty(), "it was not back yet");
     assert!(tilt(&mut d, 2400, 2600, 0, 0, (0, 0)).is_empty());
     assert_eq!(first(tilt(&mut d, 2600, 2800, -300, 0, (0, 0))), [LEFT]);
@@ -173,8 +173,17 @@ fn a_tilt_counts_once_until_the_cap_is_back() {
 
 #[test]
 fn a_slight_tilt_does_nothing() {
-    assert!(tilt(&mut Dial::default(), 0, 1000, 150, 0, (0, 0)).is_empty());
-    assert!(tilt(&mut Dial::default(), 0, 1000, 0, -150, (0, 0)).is_empty());
+    for (side, front) in [(130, 0), (-130, 0), (0, 190), (0, -190), (90, 150)] {
+        assert!(tilt(&mut Dial::default(), 0, 1000, side, front, (0, 0)).is_empty(), "{side} {front}");
+    }
+}
+
+#[test]
+fn sideways_takes_less_force_than_forward_and_back() {
+    for (side, to) in [(150, Direction::Right), (-150, Direction::Left)] {
+        let done = tilt(&mut Dial::default(), 0, 1000, side, 0, (0, 0));
+        assert_eq!(done[..2], [Action::Tilt { to, again: false }, Action::Tilt { to, again: true }]);
+    }
 }
 
 #[test]
@@ -195,7 +204,7 @@ fn a_held_tilt_repeats_the_same_way_after_a_pause() {
     assert_eq!(tilt(&mut d, 0, 480, 300, 0, (0, 0)), [RIGHT], "a short tilt is one step");
     let held = tilt(&mut d, 480, 2480, 300, 0, (0, 0));
     assert!((6..=8).contains(&held.len()) && held.iter().all(|a| *a == again), "{held:?}");
-    assert!(tilt(&mut d, 2480, 3480, 150, 0, (0, 0)).is_empty(), "it is on its way back");
+    assert!(tilt(&mut d, 2480, 3480, 120, 0, (0, 0)).is_empty(), "it is on its way back");
     let slanted = tilt(&mut d, 3480, 4480, 250, 300, (0, 0));
     assert!(!slanted.is_empty() && slanted.iter().all(|a| *a == again), "{slanted:?}");
 }

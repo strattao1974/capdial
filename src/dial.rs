@@ -18,7 +18,8 @@ const PRESS_GAP_MS: u64 = 300;
 /// The recorded presses last 190 to 370 ms.
 const HOLD_MS: u64 = 600;
 /// Resting, pressing and twisting tilt the cap up to 89 either way, and it swings to 114 when let go. Its maximum is 350.
-const TILT: i16 = 200;
+const TILT_SIDEWAYS: i16 = 140;
+const TILT_FRONT: i16 = 200;
 const TILT_BACK: i16 = 100;
 /// A tilt held this long starts repeating, this often.
 const REPEAT_AFTER_MS: u64 = 500;
@@ -83,6 +84,14 @@ impl Dial {
         } else if self.front > 0 { Direction::Forward } else { Direction::Back }
     }
 
+    fn tilted_enough(&self) -> bool {
+        match self.direction() {
+            // The second part keeps a forward tilt that starts out slanted from counting as sideways.
+            Direction::Left | Direction::Right => self.lean() >= TILT_SIDEWAYS && self.side.saturating_abs() >= TILT_BACK,
+            Direction::Forward | Direction::Back => self.lean() >= TILT_FRONT,
+        }
+    }
+
     fn towards(&self, to: Direction) -> i16 {
         match to {
             Direction::Right => self.side,
@@ -127,13 +136,13 @@ impl Dial {
         let lean = self.lean();
         if lean < TILT_BACK { self.tilted = None; }
         let used_up = self.held && !self.undecided;
-        let tilts = self.tilted.is_none() && !used_up && lean >= TILT && lean > self.twist.abs();
+        let tilts = self.tilted.is_none() && !used_up && self.tilted_enough() && lean > self.twist.abs();
         if tilts { self.tilted = Some((self.direction(), now + REPEAT_AFTER_MS)); }
         if let Some((to, repeats_at)) = self.tilted {
             self.undecided = false;
             self.twisting = false;
             self.held = self.push >= PRESS_RELEASED;
-            let again = now >= repeats_at && lean >= TILT && self.towards(to) > 0;
+            let again = now >= repeats_at && self.tilted_enough() && self.towards(to) > 0;
             if again { self.tilted = Some((to, now + REPEAT_EVERY_MS)); }
             return (tilts || again).then_some(Action::Tilt { to, again });
         }
