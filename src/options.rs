@@ -196,7 +196,7 @@ pub fn ask(form: &Form, connected: &[String]) -> Option<Form> {
     let size = ui.combo(&SIZES.map(|s| s.1), SIZES.iter().position(|s| s.0 == settings.dial_size).unwrap_or(1), (160, y, 140), ID_SIZE);
 
     y += 32;
-    let tilt = ui.tick("Tilt the cap left or right for the previous or next track", settings.tilt_for_tracks, (16, y, 400), ID_TILT);
+    let tilt = ui.tick("Tilt the cap to change track, or to skip in a YouTube video", settings.tilt_for_tracks, (16, y, 400), ID_TILT);
 
     y += 38;
     let startup = ui.tick("Start with Windows", form.start_with_windows, (16, y, 300), ID_STARTUP);

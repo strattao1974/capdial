@@ -6,6 +6,8 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PWSTR};
 
+const BROWSERS: [&str; 6] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"];
+
 fn exe_name(process: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
@@ -37,6 +39,18 @@ pub fn program_in_front() -> String {
     })
 }
 
+/// Whether a browser with this window title shows a YouTube page other than its home page.
+fn is_youtube(program: &str, title: &str) -> bool {
+    BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(program))
+        && title.split(" - YouTube").skip(1).any(|rest| rest.is_empty() || [" - ", " \u{2014} ", " and "].iter().any(|s| rest.starts_with(s)))
+}
+
+pub fn youtube_in_front() -> bool {
+    let mut title = [0u16; 1024];
+    let len = unsafe { GetWindowTextW(GetForegroundWindow(), &mut title) };
+    is_youtube(&program_in_front(), &String::from_utf16_lossy(&title[..len as usize]))
+}
+
 /// File names of the programs with a window open, sorted.
 pub fn open_programs() -> Vec<String> {
     unsafe extern "system" fn each(hwnd: HWND, processes: LPARAM) -> BOOL {
@@ -61,6 +75,23 @@ mod tests {
 
     #[test]
     fn reads_a_program_name() { assert!(exe_name(std::process::id()).unwrap().starts_with("capdial")); }
+
+    #[test]
+    fn knows_a_youtube_video_by_the_window_title() {
+        for (program, title) in [
+            ("chrome.exe", "How to forge a knife - YouTube - Google Chrome"),
+            ("Chrome.exe", "(3) How to forge a knife - YouTube - Google Chrome"),
+            ("msedge.exe", "How to forge a knife - YouTube - Personal - Microsoft\u{200b} Edge"),
+            ("msedge.exe", "How to forge a knife - YouTube and 3 more pages - Personal - Microsoft\u{200b} Edge"),
+            ("firefox.exe", "How to forge a knife - YouTube \u{2014} Mozilla Firefox"),
+        ] { assert!(is_youtube(program, title), "{title}"); }
+        for (program, title) in [
+            ("chrome.exe", "Some song - YouTube Music - Google Chrome"),
+            ("chrome.exe", "YouTube - Google Chrome"),
+            ("chrome.exe", "how to use youtube - Google Search - Google Chrome"),
+            ("notepad.exe", "Ideas - YouTube - Notepad"),
+        ] { assert!(!is_youtube(program, title), "{title}"); }
+    }
 
     #[test]
     fn lists_open_programs() { assert!(open_programs().iter().any(|n| n.eq_ignore_ascii_case("explorer.exe"))); }

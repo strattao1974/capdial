@@ -15,7 +15,7 @@ pub struct Settings {
     pub speed: Speed,
     pub firmness: Firmness,
     pub dial_size: DialSize,
-    /// Tilting the cap sideways goes to the previous or next track.
+    /// Tilting the cap changes the track, or skips in a YouTube video.
     pub tilt_for_tracks: bool,
     /// Program file names, such as "Fusion360.exe", in which CapDial does nothing.
     pub ignored_programs: Vec<String>,

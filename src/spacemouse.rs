@@ -30,12 +30,12 @@ pub fn read(lparam: LPARAM) -> Vec<Motion> {
     data[header + 8..].chunks_exact(len).take(count).flat_map(motions).collect()
 }
 
-/// Tilting to the right counts down in the reports.
+/// Tilting to the right and tilting forwards count down in the reports.
 /// Report 1 holds x, y and the push; report 2 the two tilts and the twist. Newer models put all six in report 1.
 fn motions(report: &[u8]) -> Vec<Motion> {
     let axis = |n: usize| report.get(1 + 2 * n..3 + 2 * n).map(|b| i16::from_le_bytes([b[0], b[1]]));
     let turns = |first: usize| {
-        let tilt = axis(first).zip(axis(first + 1)).map(|(front, side)| Motion::Tilt { side: side.saturating_neg(), front });
+        let tilt = axis(first).zip(axis(first + 1)).map(|(front, side)| Motion::Tilt { side: side.saturating_neg(), front: front.saturating_neg() });
         tilt.into_iter().chain(axis(first + 2).map(Motion::Twist))
     };
     match report[0] {
@@ -53,7 +53,7 @@ mod tests {
     fn reads_push_and_twist() {
         assert_eq!(motions(&[1, 0, 0, 0, 0, 0x5E, 1]), [Motion::Push(350)]);
         assert_eq!(motions(&[2, 0, 0, 0, 0, 0xA2, 0xFE]), [Motion::Tilt { side: 0, front: 0 }, Motion::Twist(-350)]);
-        assert_eq!(motions(&[2, 7, 0, 0xA2, 0xFE, 0, 0]), [Motion::Tilt { side: 350, front: 7 }, Motion::Twist(0)]);
+        assert_eq!(motions(&[2, 7, 0, 0xA2, 0xFE, 0, 0]), [Motion::Tilt { side: 350, front: -7 }, Motion::Twist(0)]);
         assert_eq!(motions(&[1, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 7, 0]), [Motion::Push(5), Motion::Tilt { side: 0, front: 0 }, Motion::Twist(7)]);
         assert_eq!(motions(&[3, 1, 0]), []);
     }

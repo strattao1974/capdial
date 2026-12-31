@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use capdial::audio::{self, Volume};
-use capdial::dial::{Action, Dial};
+use capdial::dial::{Action, Dial, Direction};
 use capdial::osd::{Message, Osd};
 use capdial::icon::{self, Icon};
 use capdial::options::{self, Form};
@@ -55,10 +55,27 @@ impl App {
                 Some(Action::Volume(by)) => self.change_volume(by),
                 Some(Action::SwitchOutput) => self.switch_output(hwnd),
                 Some(Action::ToggleMute) => self.with_volume(|v| v.set_muted(!v.shown().1)),
-                Some(Action::Track { next }) => self.osd.show(if media::skip(next) { Message::Track { next } } else { Message::Text("Couldn't change the track".into()) }),
+                Some(Action::Tilt { to, again }) => self.tilt(to, again),
                 None => {}
             }
         }
+    }
+
+    fn tilt(&self, to: Direction, again: bool) {
+        let forward = matches!(to, Direction::Right | Direction::Forward);
+        let sideways = matches!(to, Direction::Left | Direction::Right);
+        // YouTube shows what it does itself, and the pop-up would cover its progress bar.
+        let done = match (focus::youtube_in_front(), sideways, again) {
+            (true, true, _) => media::seek(forward),
+            (true, false, false) => media::chapter(forward),
+            (false, true, false) => {
+                let done = media::track(forward);
+                if done { self.osd.show(Message::Track { next: forward }); }
+                done
+            }
+            _ => true,
+        };
+        if !done { self.osd.show(Message::Text("Couldn't skip".into())); }
     }
 
     fn change_volume(&self, by: f32) { self.with_volume(|v| v.change(by)) }

@@ -8,6 +8,7 @@ CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the
 - **A small twist is slow and a big one is fast**, so you can nudge the volume or sweep it.
 - **A resting hand does nothing.** Only a firm press or a clear tilt counts, and a push in the middle of a twist is ignored.
 - **You see the volume of the output you switch to**, before anything plays too loud.
+- **It skips through YouTube:** with a video in front in your browser, tilt left or right to go back or forward 5 seconds, and keep it tilted to go on. Tilt forward or back for the next or previous chapter.
 - **It works alongside 3Dconnexion's own driver** and doesn't change its settings.
 - **It's small:** one file of under 1 MB, using about 10 MB of memory. It never goes online.
 
@@ -29,7 +30,7 @@ To remove it, untick **Start with Windows** in Settings, quit CapDial, and delet
 
 - **Outputs:** each short press goes to the next ticked one, when you let go, and skips any that aren't connected. **Shown as** is the name on the pop-up.
 - **Volume speed, press firmness and dial size.**
-- **Tilt for tracks:** turn it off if you don't want tilting to change the music.
+- **Tilt:** turn it off if you don't want tilting to do anything.
 - **Output at login:** start the PC on the same output every time. Needs **Start with Windows**.
 - **Programs to ignore:** open the program first, then choose it from the list and click **Add**.
 

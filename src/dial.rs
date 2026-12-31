@@ -17,17 +17,23 @@ const SETTLE_MS: u64 = 150;
 const PRESS_GAP_MS: u64 = 300;
 /// The recorded presses last 190 to 370 ms.
 const HOLD_MS: u64 = 600;
-/// Resting, pressing and twisting tilt the cap up to 70 sideways, and it swings to 114 when let go. Its maximum is 350.
+/// Resting, pressing and twisting tilt the cap up to 89 either way, and it swings to 114 when let go. Its maximum is 350.
 const TILT: i16 = 200;
 const TILT_BACK: i16 = 100;
+/// A tilt held this long starts repeating, this often.
+const REPEAT_AFTER_MS: u64 = 500;
+const REPEAT_EVERY_MS: u64 = 250;
 /// The cap reports about every 20 ms while it moves; a longer gap must not turn into a volume jump.
 const MAX_STEP_MS: u64 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action { /** Percent to add to the volume. */ Volume(f32), SwitchOutput, /** The cap was held down: mute, or end the mute. */ ToggleMute, /** The cap was tilted sideways: to the next track, or the previous one. */ Track { next: bool } }
+pub enum Action { /** Percent to add to the volume. */ Volume(f32), SwitchOutput, /** The cap was held down: mute, or end the mute. */ ToggleMute, /** The cap was tilted, or with `again` is still being held that way. */ Tilt { to: Direction, again: bool } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Motion { /** Downwards is positive. */ Push(i16), /** Clockwise is positive. */ Twist(i16), /** To the right is positive for `side`. */ Tilt { side: i16, front: i16 } }
+pub enum Direction { Left, Right, Forward, Back }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion { /** Downwards is positive. */ Push(i16), /** Clockwise is positive. */ Twist(i16), /** To the right is positive for `side`, away from you for `front`. */ Tilt { side: i16, front: i16 } }
 
 #[derive(Debug)]
 pub struct Dial {
@@ -47,8 +53,8 @@ pub struct Dial {
     tilt_on: bool,
     side: i16,
     front: i16,
-    /// The track was changed: nothing else counts until the cap is upright again.
-    tilted: bool,
+    /// Which way it was tilted and when that repeats: nothing else counts until the cap is upright again.
+    tilted: Option<(Direction, u64)>,
     /// The cap was in use in a 3D program: nothing counts until it has been back at its centre for a moment.
     blocked: bool,
 }
@@ -57,7 +63,7 @@ impl Default for Dial {
     fn default() -> Self {
         Self {
             speed: Speed::default(), firmness: Firmness::default(), push: 0, twist: 0, twist_at: None, twist_still_since: None, centred_since: None,
-            twisting: false, held: false, pressed_at: None, undecided: false, tilt_on: true, side: 0, front: 0, tilted: false, blocked: false,
+            twisting: false, held: false, pressed_at: None, undecided: false, tilt_on: true, side: 0, front: 0, tilted: None, blocked: false,
         }
     }
 }
@@ -66,6 +72,23 @@ impl Dial {
     pub fn set_feel(&mut self, speed: Speed, firmness: Firmness) { (self.speed, self.firmness) = (speed, firmness); }
 
     pub fn set_tilt(&mut self, on: bool) { (self.tilt_on, self.side, self.front) = (on, 0, 0); }
+
+    fn lean(&self) -> i16 { self.side.saturating_abs().max(self.front.saturating_abs()) }
+
+    fn direction(&self) -> Direction {
+        if self.side.saturating_abs() >= self.front.saturating_abs() {
+            if self.side > 0 { Direction::Right } else { Direction::Left }
+        } else if self.front > 0 { Direction::Forward } else { Direction::Back }
+    }
+
+    fn towards(&self, to: Direction) -> i16 {
+        match to {
+            Direction::Right => self.side,
+            Direction::Left => self.side.saturating_neg(),
+            Direction::Forward => self.front,
+            Direction::Back => self.front.saturating_neg(),
+        }
+    }
 
     /// `suspended`: a 3D program is in front, or CapDial is paused.
     pub fn moved(&mut self, now: u64, motion: Motion, suspended: bool) -> Option<Action> {
@@ -88,7 +111,7 @@ impl Dial {
             }
         };
         if self.twist.abs() < TWIST_DEAD { self.twist_still_since.get_or_insert(now); } else { self.twist_still_since = None; }
-        if self.twist.abs() < TWIST_DEAD && self.push < PUSH_CENTRED && self.side.abs() < TILT_BACK { self.centred_since.get_or_insert(now); } else { self.centred_since = None; }
+        if self.twist.abs() < TWIST_DEAD && self.push < PUSH_CENTRED && self.lean() < TILT_BACK { self.centred_since.get_or_insert(now); } else { self.centred_since = None; }
         let still = self.twist_still_since.is_some_and(|t| now.saturating_sub(t) >= SETTLE_MS);
         if still { self.twisting = false; }
 
@@ -99,16 +122,18 @@ impl Dial {
         }
         if self.blocked { return None; }
 
-        let side = self.side.abs();
-        if side < TILT_BACK { self.tilted = false; }
+        let lean = self.lean();
+        if lean < TILT_BACK { self.tilted = None; }
         let used_up = self.held && !self.undecided;
-        let tilts = !self.tilted && !used_up && side >= TILT && side > self.front.abs() && side > self.twist.abs();
-        if tilts || self.tilted {
-            self.tilted = true;
+        let tilts = self.tilted.is_none() && !used_up && lean >= TILT && lean > self.twist.abs();
+        if tilts { self.tilted = Some((self.direction(), now + REPEAT_AFTER_MS)); }
+        if let Some((to, repeats_at)) = self.tilted {
             self.undecided = false;
             self.twisting = false;
             self.held = self.push >= PRESS_RELEASED;
-            return tilts.then_some(Action::Track { next: self.side > 0 });
+            let again = now >= repeats_at && self.towards(to) >= TILT;
+            if again { self.tilted = Some((to, now + REPEAT_EVERY_MS)); }
+            return (tilts || again).then_some(Action::Tilt { to, again });
         }
 
         if self.push >= self.firmness.push() && !self.held {
@@ -130,7 +155,7 @@ impl Dial {
 
         let step = step?;
         // On its way to a tilt, which turns the cap a little too.
-        if side >= TILT_BACK && side > self.twist.abs() { return None; }
+        if lean >= TILT_BACK && lean > self.twist.abs() { return None; }
         if self.twist.abs() < TWIST_DEAD || (self.held && !self.twisting) { return None; }
         self.twisting = true;
         let amount = ((self.twist.unsigned_abs() as f32 - TWIST_DEAD as f32) / (FULL - TWIST_DEAD as f32)).clamp(0.0, 1.0);
