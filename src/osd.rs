@@ -21,6 +21,10 @@ const ARC_WIDTH: f32 = 9.0;
 /// Clockwise from 3 o'clock, as on the icon.
 const ARC_START: f32 = 135.0;
 const ARC_SWEEP: f32 = 270.0;
+/// Half the width text may take.
+const TEXT_HALF: f32 = 64.0;
+/// The same lower down, where the ends of the arc are in the way.
+const LABEL_HALF: f32 = 47.0;
 
 const HOLD: Duration = Duration::from_millis(1400);
 const FADE_IN: f32 = 0.12;
@@ -37,7 +41,7 @@ const BLUE: Rgb = [79.0, 125.0, 255.0];
 const CYAN: Rgb = [53.0, 214.0, 255.0];
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Message { Volume { percent: i32, muted: bool }, Output { label: String, headphones: bool }, Text(String) }
+pub enum Message { Volume { percent: i32, muted: bool }, Output { label: String, headphones: bool, /** Its volume in percent and whether it is muted, if known. */ level: Option<(i32, bool)> }, Text(String) }
 
 /// How visible the pop-up is, from 0 to 1.
 #[derive(Debug)]
@@ -236,7 +240,12 @@ fn arc_distance(x: f32, y: f32, sweep: f32) -> f32 {
 fn draw(picture: &mut Surface, scale: f32, message: &Message) {
     let (size, radius) = (picture.size, DISC / 2.0);
     let cover = |inside: f32| (inside * scale + 0.5).clamp(0.0, 1.0);
-    let volume = if let Message::Volume { percent, muted } = message { Some((*percent as f32 / 100.0 * ARC_SWEEP, *muted)) } else { None };
+    let level = match message {
+        Message::Volume { percent, muted } => Some((*percent, *muted)),
+        Message::Output { level, .. } => *level,
+        Message::Text(_) => None,
+    };
+    let volume = level.map(|(percent, muted)| (percent as f32 / 100.0 * ARC_SWEEP, muted));
     let place = |i: usize| {
         let at = |v: i32| (v as f32 + 0.5 - size as f32 / 2.0) / scale;
         (at(i as i32 % size), at(i as i32 / size))
@@ -271,24 +280,28 @@ fn draw(picture: &mut Surface, scale: f32, message: &Message) {
     const SYMBOLS: &str = "Segoe Fluent Icons";
     match message {
         Message::Volume { percent, muted } => {
-            write(picture, scale, &percent.to_string(), TEXT, 46.0, 600, INK, (-36.0, 20.0));
-            write(picture, scale, if *muted { "Muted" } else { "Volume" }, TEXT, 14.0, 400, DIM, (17.0, 37.0));
+            write(picture, scale, &percent.to_string(), TEXT, 46.0, 600, INK, (-36.0, 20.0), TEXT_HALF);
+            write(picture, scale, if *muted { "Muted" } else { "Volume" }, TEXT, 14.0, 400, DIM, (17.0, 37.0), TEXT_HALF);
         }
-        Message::Output { label, headphones } => {
-            write(picture, scale, if *headphones { "\u{E7F6}" } else { "\u{E7F5}" }, SYMBOLS, 42.0, 400, INK, (-46.0, 2.0));
-            write(picture, scale, label, TEXT, 17.0, 600, INK, (8.0, 54.0));
+        Message::Output { label, headphones, level } => {
+            write(picture, scale, if *headphones { "\u{E7F6}" } else { "\u{E7F5}" }, SYMBOLS, 42.0, 400, INK, (-46.0, 2.0), TEXT_HALF);
+            write(picture, scale, label, TEXT, 17.0, 600, INK, (8.0, 54.0), LABEL_HALF);
+            if let Some((percent, muted)) = level {
+                let text = if *muted { "Muted".into() } else { format!("{percent}%") };
+                write(picture, scale, &text, TEXT, 14.0, 400, DIM, (54.0, 76.0), LABEL_HALF);
+            }
         }
-        Message::Text(text) => write(picture, scale, text, TEXT, 17.0, 600, INK, (-36.0, 36.0)),
+        Message::Text(text) => write(picture, scale, text, TEXT, 17.0, 600, INK, (-36.0, 36.0), TEXT_HALF),
     }
 }
 
 /// Writes centred text between two heights, measured from the centre; words that don't fit on a line go to the next.
 #[allow(clippy::too_many_arguments)]
-fn write(picture: &mut Surface, scale: f32, text: &str, font: &str, height: f32, weight: i32, colour: Rgb, (top, bottom): (f32, f32)) {
+fn write(picture: &mut Surface, scale: f32, text: &str, font: &str, height: f32, weight: i32, colour: Rgb, (top, bottom): (f32, f32), half: f32) {
     // GDI knows nothing of transparency, so the text goes white on black on a sheet of its own, which then serves as a stencil.
     let Ok(mut sheet) = Surface::new(picture.size) else { return };
     let px = |v: f32| (v * scale).round() as i32;
-    let (middle, half) = (picture.size / 2, px(64.0));
+    let (middle, half) = (picture.size / 2, px(half));
     let whole = RECT { left: middle - half, top: middle + px(top), right: middle + half, bottom: middle + px(bottom) };
     unsafe {
         let font = CreateFontW(-px(height), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, PCWSTR(wide(font).as_ptr()));
@@ -353,13 +366,24 @@ mod tests {
         assert_eq!(fade.step(start + HOLD), (0.0, None));
     }
 
+    /// How many pixels of the arc are coloured in.
+    fn lit(message: &Message) -> usize {
+        let mut picture = Surface::new(252).unwrap();
+        draw(&mut picture, 1.0, message);
+        picture.pixels().chunks_exact(4).filter(|p| p[0] > 230 && p[2] < 90).count()
+    }
+
+    #[test]
+    fn a_switch_shows_the_volume_of_the_new_output() {
+        let output = |level| lit(&Message::Output { label: "Headset".into(), headphones: true, level });
+        assert_eq!(output(Some((80, false))), lit(&Message::Volume { percent: 80, muted: false }));
+        assert_eq!(output(Some((80, true))), 0);
+        assert_eq!(output(None), 0);
+    }
+
     #[test]
     fn the_arc_fills_with_the_volume() {
-        let lit = |percent| {
-            let mut picture = Surface::new(252).unwrap();
-            draw(&mut picture, 1.0, &Message::Volume { percent, muted: false });
-            picture.pixels().chunks_exact(4).filter(|p| p[0] > 230 && p[2] < 90).count()
-        };
+        let lit = |percent| lit(&Message::Volume { percent, muted: false });
         let (none, half, full) = (lit(0), lit(50), lit(100));
         assert_eq!(none, 0);
         assert!(half > 800 && (full as f32 / half as f32 - 2.0).abs() < 0.15, "{half} {full}");

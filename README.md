@@ -1,12 +1,13 @@
 # <img src="assets/capdial.png" width="36" alt=""> CapDial
 
-CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the cap to change the volume. Press it down to switch between your headset and speakers.
+CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the cap to change the volume. Press it down to switch between your headset and speakers, or hold it down to mute.
 
 ![The pop-up showing the volume, muted, and a switch to the headset](docs/dial.png)
 
 - **It leaves your 3D work alone.** While Fusion, SolidWorks, Blender or another program on your list is in front, CapDial does nothing. After you leave it, nothing counts until you've let go of the cap.
 - **A small twist is slow and a big one is fast**, so you can nudge the volume or sweep it.
-- **A resting hand does nothing.** Only a firm press switches the output, and a push in the middle of a twist is ignored.
+- **A resting hand does nothing.** Only a firm press counts, and a push in the middle of a twist is ignored.
+- **You see the volume of the output you switch to**, before anything plays too loud.
 - **It works alongside 3Dconnexion's own driver** and doesn't change its settings.
 - **It's small:** one file of under 1 MB, using about 10 MB of memory. It never goes online.
 
@@ -18,13 +19,15 @@ CapDial turns a 3Dconnexion SpaceMouse into a volume dial for Windows. Twist the
 
 CapDial then sits in the tray. Click its icon for **Pause**, **Settings…** and **Quit**.
 
+If you move `capdial.exe` later, run it once from its new place and **Start with Windows** follows it.
+
 To remove it, untick **Start with Windows** in Settings, quit CapDial, and delete its folder and `%APPDATA%\CapDial`.
 
 ## Settings
 
 ![The Settings window](docs/settings.png)
 
-- **Outputs:** each press goes to the next ticked one and skips any that aren't connected. **Shown as** is the name on the pop-up.
+- **Outputs:** each short press goes to the next ticked one, when you let go, and skips any that aren't connected. **Shown as** is the name on the pop-up.
 - **Volume speed, press firmness and dial size.**
 - **Output at login:** start the PC on the same output every time. Needs **Start with Windows**.
 - **Programs to ignore:** open the program first, then choose it from the list and click **Add**.

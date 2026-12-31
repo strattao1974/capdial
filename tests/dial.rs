@@ -21,6 +21,7 @@ fn play_with(step: &str, speed: Speed, firmness: Firmness) -> (usize, f32, f32) 
     for (t, m) in recorded(step) {
         match dial.moved(t, m, false) {
             Some(Action::SwitchOutput) => switches += 1,
+            Some(Action::ToggleMute) => panic!("muted at {t} ms of {step}"),
             Some(Action::Volume(v)) if v > 0.0 => up += v,
             Some(Action::Volume(v)) => down -= v,
             None => {}
@@ -33,6 +34,9 @@ fn play_with(step: &str, speed: Speed, firmness: Firmness) -> (usize, f32, f32) 
 fn hold(dial: &mut Dial, from: u64, to: u64, push: i16, twist: i16, suspended: bool) -> Vec<Action> {
     (from..to).step_by(20).flat_map(|t| [(t, Motion::Push(push)), (t, Motion::Twist(twist))]).filter_map(|(t, m)| dial.moved(t, m, suspended)).collect()
 }
+
+/// A short press that starts at `from`, and its release.
+fn press(dial: &mut Dial, from: u64) -> Vec<Action> { [hold(dial, from, from + 200, 350, 0, false), hold(dial, from + 200, from + 400, 0, 0, false)].concat() }
 
 fn switches(a: &[Action]) -> usize { a.iter().filter(|a| **a == Action::SwitchOutput).count() }
 
@@ -65,9 +69,27 @@ fn a_small_twist_is_much_slower_than_a_full_one() {
 }
 
 #[test]
-fn holding_the_cap_down_switches_only_once() {
+fn a_short_press_switches_when_it_is_let_go() {
     let mut d = Dial::default();
-    assert_eq!(switches(&hold(&mut d, 0, 3000, 350, 0, false)), 1);
+    assert!(hold(&mut d, 0, 400, 350, 0, false).is_empty());
+    assert_eq!(hold(&mut d, 400, 1000, 0, 0, false), [Action::SwitchOutput]);
+}
+
+#[test]
+fn holding_the_cap_down_mutes_once_and_does_not_switch() {
+    let mut d = Dial::default();
+    assert!(hold(&mut d, 0, 600, 350, 0, false).is_empty());
+    assert_eq!(hold(&mut d, 600, 3000, 350, 0, false), [Action::ToggleMute]);
+    assert!(hold(&mut d, 3000, 3400, 0, 0, false).is_empty());
+    assert_eq!(press(&mut d, 3400), [Action::SwitchOutput]);
+}
+
+#[test]
+fn a_press_is_dropped_when_a_3d_program_comes_to_the_front() {
+    let mut d = Dial::default();
+    hold(&mut d, 0, 200, 350, 0, false);
+    assert!(hold(&mut d, 200, 1000, 350, 0, true).is_empty());
+    assert!(hold(&mut d, 1000, 1500, 0, 0, false).is_empty());
 }
 
 #[test]
@@ -77,7 +99,7 @@ fn pushing_down_during_a_twist_does_not_switch_even_after_the_twist_ends() {
     assert_eq!(switches(&hold(&mut d, 400, 600, 350, 300, false)), 0);
     assert_eq!(switches(&hold(&mut d, 600, 1200, 350, 0, false)), 0);
     hold(&mut d, 1200, 1500, 0, 0, false);
-    assert_eq!(switches(&hold(&mut d, 1500, 1700, 350, 0, false)), 1);
+    assert_eq!(switches(&press(&mut d, 1500)), 1);
 }
 
 #[test]
@@ -94,7 +116,8 @@ fn a_movement_started_in_a_3d_program_is_ignored_until_the_cap_is_let_go() {
         hold(&mut d, 0, 500, push, twist, true);
         assert!(hold(&mut d, 500, 1500, push, twist, false).is_empty());
         hold(&mut d, 1500, 1800, 0, 0, false);
-        assert!(!hold(&mut d, 1800, 2000, push, twist, false).is_empty());
+        let after = [hold(&mut d, 1800, 2000, push, twist, false), hold(&mut d, 2000, 2200, 0, 0, false)].concat();
+        assert!(!after.is_empty());
     }
 }
 
@@ -105,7 +128,7 @@ fn works_at_once_after_a_3d_program_if_the_cap_was_left_alone() {
     // The cap goes quiet once centred, so the next report can come much later.
     d.moved(500, Motion::Push(0), true);
     d.moved(500, Motion::Twist(0), true);
-    assert_eq!(switches(&hold(&mut d, 60_000, 60_200, 350, 0, false)), 1);
+    assert_eq!(switches(&press(&mut d, 60_000)), 1);
 }
 
 #[test]

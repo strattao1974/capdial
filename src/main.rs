@@ -53,15 +53,19 @@ impl App {
             match action {
                 Some(Action::Volume(by)) => self.change_volume(by),
                 Some(Action::SwitchOutput) => self.switch_output(hwnd),
+                Some(Action::ToggleMute) => self.with_volume(|v| v.set_muted(!v.shown().1)),
                 None => {}
             }
         }
     }
 
-    fn change_volume(&self, by: f32) {
+    fn change_volume(&self, by: f32) { self.with_volume(|v| v.change(by)) }
+
+    /// Does something to the volume and shows the result.
+    fn with_volume(&self, act: impl FnOnce(&mut Volume) -> windows::core::Result<(i32, bool)>) {
         // Taken out rather than borrowed: audio calls can let other window messages in.
         let volume = self.volume.take().filter(|(_, used)| used.elapsed().as_millis() < VOLUME_STALE_MS).map(|(v, _)| Ok(v)).unwrap_or_else(Volume::open);
-        let result = volume.and_then(|mut v| { let shown = v.change(by)?; Ok((v, shown)) });
+        let result = volume.and_then(|mut v| { let shown = act(&mut v)?; Ok((v, shown)) });
         match result {
             Ok((v, (percent, muted))) => {
                 self.volume.replace(Some((v, Instant::now())));
@@ -80,7 +84,7 @@ impl App {
             Ok(all) => match audio::next_output(&outputs, &all, &audio::default_id().unwrap_or_default()) {
                 Ok((label, id)) if audio::set_default(&id).is_ok() => {
                     let headphones = all.iter().any(|(i, name)| *i == id && audio::is_headphones(name));
-                    Message::Output { label, headphones }
+                    Message::Output { label, headphones, level: Volume::open_id(&id).ok().map(|v| v.shown()) }
                 }
                 Ok(_) => trouble(),
                 Err(why) => Message::Text(why),
@@ -124,7 +128,7 @@ impl App {
             hIcon: self.icons[paused as usize],
             ..Default::default()
         };
-        let tip = if paused { "CapDial (paused)" } else { "CapDial: twist for volume, press to switch output" };
+        let tip = if paused { "CapDial (paused)" } else { "CapDial: twist for volume, press to switch output, hold to mute" };
         for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16().take(127)) { *to = from; }
         unsafe { let _ = Shell_NotifyIconW(message, &data); }
     }
@@ -218,6 +222,7 @@ fn main() -> windows::core::Result<()> {
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
         app.notify(hwnd, NIM_ADD);
+        startup::repair();
         spacemouse::listen(hwnd)?;
         if std::env::args().any(|a| a == startup::LOGIN) {
             SetTimer(Some(hwnd), LOGIN_TIMER, 3000, None);

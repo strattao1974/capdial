@@ -110,16 +110,32 @@ pub fn next_output(outputs: &[Output], connected: &[(String, String)], current: 
 pub struct Volume { endpoint: IAudioEndpointVolume, level: f32, sent: i32, muted: bool }
 
 impl Volume {
-    pub fn open() -> Result<Self> {
+    pub fn open() -> Result<Self> { Self::of(&unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)? }) }
+
+    pub fn open_id(id: &str) -> Result<Self> {
+        let id = crate::wide(id);
+        Self::of(&unsafe { enumerator()?.GetDevice(PCWSTR(id.as_ptr()))? })
+    }
+
+    fn of(device: &IMMDevice) -> Result<Self> {
         unsafe {
-            let endpoint: IAudioEndpointVolume = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
+            let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             let level = endpoint.GetMasterVolumeLevelScalar()? * 100.0;
             let muted = endpoint.GetMute()?.as_bool();
             Ok(Self { endpoint, level, sent: level.round() as i32, muted })
         }
     }
 
-    /// Returns the volume in percent and whether it is muted. Only turning up ends a mute.
+    /// The volume in percent and whether it is muted.
+    pub fn shown(&self) -> (i32, bool) { (self.level.round() as i32, self.muted) }
+
+    pub fn set_muted(&mut self, muted: bool) -> Result<(i32, bool)> {
+        unsafe { self.endpoint.SetMute(muted, std::ptr::null())?; }
+        self.muted = muted;
+        Ok(self.shown())
+    }
+
+    /// Returns what is `shown` afterwards. Only turning up ends a mute.
     pub fn change(&mut self, by: f32) -> Result<(i32, bool)> {
         self.level = (self.level + by).clamp(0.0, 100.0);
         let percent = self.level.round() as i32;
@@ -133,7 +149,7 @@ impl Volume {
                 self.muted = false;
             }
         }
-        Ok((percent, self.muted))
+        Ok(self.shown())
     }
 }
 
@@ -199,6 +215,11 @@ mod tests {
         println!("next: {:?}", next_output(&Settings::load(&crate::settings::dir()).outputs, &all, &current).map(|(label, _)| label));
         set_default(&current).unwrap();
         assert_eq!(default_id().unwrap(), current);
-        println!("volume: {:?}", Volume::open().unwrap().change(0.0).unwrap());
+        let mut volume = Volume::open().unwrap();
+        let before = volume.shown();
+        println!("volume: {before:?}");
+        assert_eq!(volume.change(0.0).unwrap(), before);
+        assert_eq!(volume.set_muted(before.1).unwrap(), before);
+        assert_eq!(Volume::open_id(&current).unwrap().shown(), before);
     }
 }

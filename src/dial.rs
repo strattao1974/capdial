@@ -15,11 +15,13 @@ const SLOW: f32 = 4.0;
 const FAST: f32 = 60.0;
 const SETTLE_MS: u64 = 150;
 const PRESS_GAP_MS: u64 = 300;
+/// The recorded presses last 190 to 370 ms.
+const HOLD_MS: u64 = 600;
 /// The cap reports about every 20 ms while it moves; a longer gap must not turn into a volume jump.
 const MAX_STEP_MS: u64 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action { /** Percent to add to the volume. */ Volume(f32), SwitchOutput }
+pub enum Action { /** Percent to add to the volume. */ Volume(f32), SwitchOutput, /** The cap was held down: mute, or end the mute. */ ToggleMute }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion { /** Downwards is positive. */ Push(i16), /** Clockwise is positive. */ Twist(i16) }
@@ -37,6 +39,8 @@ pub struct Dial {
     /// The cap is down after a press, or was pushed during a twist: nothing counts until it is back up.
     held: bool,
     pressed_at: Option<u64>,
+    /// The press has not yet turned out to be a short one or a hold.
+    undecided: bool,
     /// The cap was in use in a 3D program: nothing counts until it has been back at its centre for a moment.
     blocked: bool,
 }
@@ -67,6 +71,7 @@ impl Dial {
         if suspended {
             self.blocked = true;
             self.twisting = false;
+            self.undecided = false;
         }
         if self.blocked { return None; }
 
@@ -75,9 +80,17 @@ impl Dial {
             let too_soon = self.pressed_at.is_some_and(|t| now.saturating_sub(t) < PRESS_GAP_MS);
             if self.twisting || too_soon { return None; }
             self.pressed_at = Some(now);
-            return Some(Action::SwitchOutput);
+            self.undecided = true;
         }
-        if self.push < PRESS_RELEASED { self.held = false; }
+        let released = self.push < PRESS_RELEASED;
+        if released { self.held = false; }
+        if self.undecided {
+            let long = self.pressed_at.is_some_and(|t| now.saturating_sub(t) >= HOLD_MS);
+            if long || released {
+                self.undecided = false;
+                return Some(if long { Action::ToggleMute } else { Action::SwitchOutput });
+            }
+        }
 
         let step = step?;
         if self.twist.abs() < TWIST_DEAD || (self.held && !self.twisting) { return None; }
