@@ -76,7 +76,9 @@ impl Dial {
     fn lean(&self) -> i16 { self.side.saturating_abs().max(self.front.saturating_abs()) }
 
     fn direction(&self) -> Direction {
-        if self.side.saturating_abs() >= self.front.saturating_abs() {
+        // Sideways gets 63 degrees to each side, forward and back 27: the SpaceMouse is seldom quite straight on the desk,
+        // and a chapter skipped by mistake is worse than five seconds.
+        if self.side.unsigned_abs() as u32 * 2 >= self.front.unsigned_abs() as u32 {
             if self.side > 0 { Direction::Right } else { Direction::Left }
         } else if self.front > 0 { Direction::Forward } else { Direction::Back }
     }
@@ -131,7 +133,7 @@ impl Dial {
             self.undecided = false;
             self.twisting = false;
             self.held = self.push >= PRESS_RELEASED;
-            let again = now >= repeats_at && self.towards(to) >= TILT;
+            let again = now >= repeats_at && lean >= TILT && self.towards(to) > 0;
             if again { self.tilted = Some((to, now + REPEAT_EVERY_MS)); }
             return (tilts || again).then_some(Action::Tilt { to, again });
         }

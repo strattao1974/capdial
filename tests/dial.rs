@@ -178,9 +178,13 @@ fn a_slight_tilt_does_nothing() {
 }
 
 #[test]
-fn a_slanted_tilt_goes_the_way_it_leans_most() {
-    for (side, front, to) in [(300, 220, Direction::Right), (-300, 220, Direction::Left), (220, 300, Direction::Forward), (220, -300, Direction::Back)] {
-        assert_eq!(first(tilt(&mut Dial::default(), 0, 400, side, front, (0, 0))), [Action::Tilt { to, again: false }]);
+fn sideways_has_much_more_room_than_forward_and_back() {
+    // Degrees from straight to the right, towards the front.
+    for (degrees, to) in [(0, Direction::Right), (55, Direction::Right), (-55, Direction::Right), (125, Direction::Left), (-125, Direction::Left), (90, Direction::Forward), (70, Direction::Forward), (110, Direction::Forward), (-90, Direction::Back), (-70, Direction::Back)] {
+        let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+        let done = tilt(&mut Dial::default(), 0, 1000, (300.0 * cos) as i16, (300.0 * sin) as i16, (0, 0));
+        assert_eq!(done[0], Action::Tilt { to, again: false }, "{degrees}");
+        assert!(done.len() > 1 && done[1..].iter().all(|a| *a == Action::Tilt { to, again: true }), "{degrees}: {done:?}");
     }
 }
 
